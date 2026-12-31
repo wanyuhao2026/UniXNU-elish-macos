@@ -1,0 +1,256 @@
+schema_version = 1
+
+[device]
+name = "elish"
+soc = "SM8250-AC"
+os_profile = "macos-27.3-26C5035r"
+summary = "Xiaomi Pad 5 Pro Wi-Fi (M2105K81AC, elish, SM8250-AC): UniXNU Format 2 board for macOS 27.3 (26C5035r, arm64e, xnu-12377.121.6). Source tree assembled from elish-macos27-build and pipa 2026-12-30 updates; not compiled and not booted on elish hardware yet. Research use: Kryo 585 has no FEAT_PAuth, so the kernel relies on the three-tier software PAC stack."
+
+[[area]]
+id = "configuration"
+status = "implemented"
+components = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
+paths = ["board.toml", "configs/**", "feeds.toml", "socs/**", "dts/**", "patches/**", ".github/**", ".gitignore", "docs/**", "README.md", "porting.toml"]
+inputs = [
+  "UniXNU core (../UniXNU) with the macos-27.3-26C5035r profile (xnu-12377.121.6, arm64e, target macosx).",
+  "Local SM8250 SoC feed in socs/sm8250 (soc.toml, configs/sm8250.config, dts/sm8250.dtsi, xnu-12377 patches).",
+]
+configuration = [
+  "board.toml [board] name=elish, soc=SM8250-AC, os_profile=macos-27.3-26C5035r; [package.defconfig] maps the profile to configs/elish_macos_defconfig.",
+  "elish_macos_defconfig sets CONFIG_XNU_SW_PAC=y because SM8250-AC (Kryo 585, ARMv8.2-A) has no hardware FEAT_PAuth, plus CONFIG_XNU_SOURCE_STORAGE, CONFIG_XNU_NATIVE_UFS, CONFIG_XNU_NATIVE_RAM_BLOCK, the CONFIG_XNU_OWNER_* root chain, CONFIG_XNU_NATIVE_LEGACY_DISPLAY and CONFIG_XNU_NATIVE_ADRENO.",
+  "Patch order: arch:patches/xnu/series, soc:patches/xnu-12377/series, os:patches/xnu/series, device:patches/xnu-12377/series (17 device patches).",
+]
+procedure = [
+  "./unixnu defconfig elish_macos_defconfig -D ../UniXNU-elish-macos --out out --os macos-27 --dry-run (from the UniXNU core checkout).",
+  "python3 scripts/porting-record.py check --device ../UniXNU-elish-macos (from the UniXNU core).",
+]
+findings = [
+  "The tree merges the elish-macos27-build base with pipa 2026-12-30 XNU updates: device series 03/07 refreshed, 15/16/17 added, elish-only 12/13/14 kept (docs/MERGE-2026-12-31.md).",
+  "The upstream elish-uefi overlay is an external dependency: elish.fdf line 100 still references pipa/AcpiTables.inf and elish.toml pagesize=2048 conflicts with the device-working bootimg pagesize=4096, base=0, tags_offset=0x1e00000.",
+]
+completion = ["defconfig resolves every component and ./unixnu build kernel --os macos-27 completes."]
+limits = ["Not compiled and not booted on elish hardware; this record covers a host-staged source tree."]
+next_action = ["Run .github/workflows/macos-build.yml on a macos-26 runner or a Mac with Xcode and attach the build log."]
+evidence = [
+  {kind = "source", reference = "board.toml", result = "Format 2 board for elish macOS 27.3"},
+  {kind = "source", reference = "configs/elish_macos_defconfig", result = "SW-PAC, UFS, RAM block, legacy display and Adreno configuration"},
+  {kind = "source", reference = "docs/MERGE-2026-12-31.md", result = "pipa 2026-12-30 merge record and offline check results"},
+]
+
+[[area]]
+id = "firmware"
+status = "implemented"
+components = []
+paths = ["board.toml", ".github/workflows/**", "scripts/check-elish-macos27.py", "docs/**"]
+inputs = ["Mu-Silicium UEFI package elishPkg from elish-XNU/elish-uefi (external checkout); owner-supplied SILICIUM_UEFI.fd and elish.dtb from the private release when available."]
+configuration = ["board.toml [firmware] config=elish, dsc=Platforms/Xiaomi/elishPkg/elish.dsc, fd=Build/elishPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd; defines ENABLE_SECUREBOOT=1, MEMORY_PROTECTION=TRUE, SHIP_MODE=FALSE, BUILDID_STRING=elish-macos27."]
+procedure = ["python3 scripts/check-elish-macos27.py (static overlay audit).", "macos-build.yml clones elish-uefi and builds the UEFI package."]
+findings = ["The UEFI overlay is not vendored here; the workflow downloads SILICIUM_UEFI.fd and elish.dtb from the private 52lsrj-crypto/elish-macos27-port release when PRIVATE_REPO_TOKEN is set and otherwise continues kernel-only."]
+completion = ["The firmware image builds and publishes the framebuffer."]
+limits = ["UEFI overlay and vendor DXE binaries are not in this repository; boot.img packing needs the private release assets."]
+next_action = ["Record a firmware build log and publish the UEFI release assets."]
+evidence = [
+  {kind = "source", reference = "board.toml", result = "firmware package paths and defines"},
+  {kind = "source", reference = "scripts/check-elish-macos27.py", result = "elish-uefi overlay audit"},
+]
+
+[[area]]
+id = "cpu"
+status = "implemented"
+components = []
+paths = ["package/elish-hw/ElishCpuFreq.cpp", "package/elish-hw/GpuPowerBoard.h", "scripts/build-pipa-armcpu.py", "scripts/build-platform-power.py", "socs/sm8250/**", "patches/xnu-12377/06-smp-clean-cpu-ttep.patch", "patches/xnu-12377/16-pipa-edge-prime-cpu.patch"]
+inputs = ["4x Cortex-A55 (cpu0-3) and 4x Cortex-A77 (cpu4-7), SM8250-AC; no FEAT_PAuth. Hardware CNTFRQ_EL0 is 19.2 MHz."]
+configuration = ["Kernel args smp=1, armcpu-self-ipi=1, armcpu-spi-ipi=1, armcpu-edge=1; timebase-hz=24000000 and timebase-user=1 scale the 19.2 MHz counter by 5/4 for macOS 27 userspace."]
+procedure = ["Build with --os macos-27; RAM boot and check all eight cores reach their entry checkpoint."]
+findings = ["socs/sm8250 patches sheng-platform-power and native-smp-secondary apply before the OS series; device patch 16 adds edge-prime-cpu GPU render lease scheduling from pipa 2026-12-30."]
+completion = ["All eight cores reach their entry checkpoint; timer and IPI work on each CPU."]
+limits = ["Not yet observed on elish hardware under macOS 27.3; software PAC weakens pointer authentication, research use only."]
+next_action = ["Capture a boot log of this revision showing eight cores."]
+evidence = [
+  {kind = "source", reference = "board.toml", result = "CPU and timebase kernel arguments"},
+  {kind = "source", reference = "socs/sm8250/patches/xnu-12377/series", result = "SoC XNU patch order"},
+]
+
+[[area]]
+id = "memory"
+status = "implemented"
+components = []
+paths = ["dts/**", "scripts/make-elish-macos-adt.py", "board.toml", "package/SmmuBypass.h", "drivers/ShengUfs/Smmu*.h", "configs/elish_macos_defconfig"]
+inputs = ["8 GiB DRAM variant (0x80000000..0x280000000); the 6+128 GB unit measures banks 0x80000000+0x3cc00000 and 0xc0000000+0x140000000."]
+configuration = ["board.toml [payload] dram_size=0x200000000; [payload.adt] owned_memory_size=0x100000000 with 64 excluded and 64 outside ranges; [adt.chosen.u32] kernel-ctrr-to-be-enabled=0."]
+procedure = ["python3 scripts/make-elish-macos-adt.py --macos-identity --verify; RAM boot and inspect the handed-off memory map."]
+findings = ["SM8250 has no Apple CTRR hardware; kernel-ctrr-to-be-enabled=0 prevents the machine_routines.c assert in _bsd_init -> _sdt_init."]
+completion = ["The ADT memory map hands XNU the owned ranges and boot passes _sdt_init."]
+limits = ["Memory map is not yet verified on device; the 6+128 GB variant needs its own dram_size."]
+next_action = ["Check /proc/iomem on the target unit and add a 6 GB board value if needed."]
+evidence = [
+  {kind = "source", reference = "dts/elish.dts", result = "8 GiB memory range and cont_splash_region"},
+  {kind = "source", reference = "scripts/make-elish-macos-adt.py", result = "elish ADT generator for macOS 27.3 and iPadOS 17.7.11"},
+]
+
+[[area]]
+id = "storage"
+status = "implemented"
+components = ["RamBlock", "VirtioMmioBlock", "VerifiedRoot", "AppleKeyStoreState"]
+paths = ["drivers/ShengUfs/**", "scripts/build-elish-ufs.py", "scripts/build-verified-root-key.py", "scripts/build-pipa-storage-bindings.py", "scripts/build-pipa-ufs.py", "scripts/seal-fileset-fips-hmacs.py", "configs/elish_macos_defconfig", "board.toml"]
+inputs = ["UFS 3.1 host (qcom,ufshc) on SM8250, LUN0 userdata; macOS 27.3 OS, SystemOS and App windows inside userdata."]
+configuration = ["CONFIG_XNU_SOURCE_STORAGE=y, CONFIG_XNU_NATIVE_UFS=y, CONFIG_XNU_SOURCE_STORAGE_TABLES=userdata, CONFIG_XNU_NATIVE_RAM_BLOCK=y, CONFIG_XNU_OWNER_* chain with cache volume 6678E466-2F88-4C56-9408-DC7361BAA0BA and data volume 43FA62F8-51BF-45F7-8F5F-CDA6F646A43C; kernel args native-ufs-root=1, native-ufs-root-noverify=1, sheng-data-persist=2."]
+procedure = ["Build with --os macos-27; fastboot boot RAM-only and check the root volume mounts and launchd starts."]
+findings = ["drivers/ShengUfs vendors UniXNU/ShengUfs at e2b32cc with SM8250 GCC, UFS, ICE and PHY offsets in GccUfs.h and the qcom,ufshc match; userdata geometry 0x290000..0x3b036ff at 4096 B per LBA is the 8+256 GB reference."]
+completion = ["The root volume mounts, launchd starts and writes persist in the Data region."]
+limits = ["Not booted; the measured 6+128 GB unit uses LBA 2686976..30640122 and needs its own board.toml geometry."]
+next_action = ["Boot RAM-only and attach the serial log."]
+evidence = [
+  {kind = "source", reference = "drivers/ShengUfs/README.md", result = "SM8250 UFS driver vendoring and read-only probe stage"},
+  {kind = "source", reference = "board.toml", result = "userdata LBA geometry and storage configuration"},
+]
+
+[[area]]
+id = "display"
+status = "implemented"
+components = ["GopFramebuffer"]
+paths = ["package/LegacyDisplayProbe.cpp", "package/elish-hw/ElishBacklight.cpp", "scripts/build-elish-display.py", "scripts/build-gop-legacy-display.py", "scripts/make-elish-macos-adt.py", "configs/elish_macos_defconfig", "patches/xnu-12377/14-disable-stackshot-trap.patch"]
+inputs = ["1600x2560 panel (BOE and CSOT variants), UEFI GOP framebuffer; macOS 27.3 IOMobileFramebufferLegacy ABI from the 26C5035r kernelcache."]
+configuration = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y, CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n; kernel args vc-text=1, vsync=60, vsync-fixed=1, offline-legacy-phase=4, offline-legacy-gop=1, offline-legacy-unit-scale=2."]
+procedure = ["Build the display archive with scripts/build-elish-display.py and scripts/build-gop-legacy-display.py; RAM boot and check WindowServer presents."]
+findings = ["Milestone 1 renders through the GOP CPU path at 1600x2560 @ 2x before the GPU addon; build-gop-legacy-display.py has a macOS 27.3 path that derives the 483-slot IOMobileFramebufferLegacy vtable and AGXAccelerator bindings from the 26C5035r kernelcache (collection slide 0x1f000000000), and falls back to first-pass CI mode when that kernelcache or a NATIVE_LEGACY_MACOS GopFramebuffer checkout is absent. ElishBacklight drives the KTZ8866 backlight."]
+completion = ["WindowServer frames reach the panel."]
+limits = ["Not booted; the 26C5035r kernelcache and GopFramebuffer checkout needed for the macOS 27 display bindings are not present on this host."]
+next_action = ["Provide the extracted 26C5035r kernelcache, build the display archive and boot with fastboot boot."]
+evidence = [
+  {kind = "source", reference = "scripts/build-elish-display.py", result = "Milestone-2 CPU-GOP display archive build"},
+  {kind = "source", reference = "package/LegacyDisplayProbe.cpp", result = "1600x2560 legacy display probe"},
+]
+
+[[area]]
+id = "input"
+status = "implemented"
+components = []
+paths = ["package/ElishMacHidInput.cpp", "package/elish-hw/touch/**", "scripts/inject-hid-personality.py", "board.toml", "docs/**"]
+inputs = ["Novatek NT36523 on Kona QUPv3 SE4 (GPIO 8..11, IRQ TLMM 39, no reset GPIO); stock firmware novatek_nt36523_k81a_fw01.bin from OS1.0.2.0.TKYCNXM boot.img; PM8150 PON and GPIO6 buttons."]
+configuration = ["Kernel args offline-hid-input=1 and offline-hid-home=1; the touch builder pins UniXNU-pipa cdb3d627, PipaNovatekTouch 0025115b and ShengHidInput 5f3a37ce via ELISH_TOUCH_REFS and reads ELISH_TOUCH_STOCK_BOOT."]
+procedure = ["python3 package/elish-hw/touch/build.py with ELISH_TOUCH_REFS and ELISH_TOUCH_STOCK_BOOT; check ELISH TOUCH and ELISH KEYS lines in the USB CDC log."]
+findings = ["On the iPadOS 17.7.11 path the NT36523 firmware reported version 0x1a, project 0x5961 and 1600x2560 coordinates, matched IOHIDEventDriver, and the PM8150 buttons produced masks 2, 4 and 8; the macOS 27 path adapts pipa touch and HID input."]
+completion = ["Finger touch lands on windows and the buttons work."]
+limits = ["Not yet tested under macOS 27.3; the stock firmware blob is not committed."]
+next_action = ["Build the touch archive and verify physical contacts on the device."]
+evidence = [
+  {kind = "source", reference = "package/elish-hw/touch/README.md", result = "NT36523 touch and PM8150 button bring-up notes"},
+  {kind = "source", reference = "package/ElishMacHidInput.cpp", result = "macOS HID input adapter"},
+]
+
+[[area]]
+id = "gpu"
+status = "implemented"
+components = ["AdrenoPM4", "AdrenoFirmware"]
+paths = ["package/elish-hw/A650Gmu.c", "package/elish-hw/A650Gmu.h", "package/elish-hw/GpuPowerBoard.h", "package/GpuProbe.cpp", "scripts/build-adreno650.py", "scripts/build-macos27-metal-addon.py", "patches/metal/**", "patches/xnu-12377/07-trace-gpubundles-open-cs.patch", "patches/xnu-12377/15-gpu-addon-verify-recreate.patch"]
+inputs = ["Adreno 650 (A6XX) with GMU; GMU, SQE and ZAP firmware from the stock ROM; pipa's Adreno650 NativeAdreno driver and NativeMetal A650 port are external checkouts."]
+configuration = ["CONFIG_XNU_NATIVE_ADRENO=y with CONFIG_XNU_NATIVE_ADRENO_ARCHIVE=build/adreno650/libAdreno650.a; patches/metal 0015-0018 apply to the NativeMetal checkout; build-macos27-metal-addon.py packs macos-27.3-with-metal.gpuaddon and its trust cache."]
+procedure = ["python3 scripts/build-adreno650.py and python3 scripts/build-macos27-metal-addon.py; enable the GPU addon kernel arguments after the display milestone."]
+findings = ["board.toml keeps the GPU addon off for the first bring-up milestone (CPU GOP rendering); device patch 15 comes from pipa 2026-12-30 and 07 traces GPUBundles open CS."]
+completion = ["WindowServer composites through the GPU."]
+limits = ["GPU addon is not enabled in board.toml kernel_args; driver and Metal port not yet built or booted on elish."]
+next_action = ["Bring up the Adreno 650 addon after the GOP display milestone."]
+evidence = [
+  {kind = "source", reference = "package/elish-hw/A650Gmu.c", result = "A650 GMU cold start"},
+  {kind = "source", reference = "scripts/build-adreno650.py", result = "Adreno650 archive builder"},
+]
+
+[[area]]
+id = "network"
+status = "implemented"
+components = []
+paths = ["package/PipaWifiPcie.cpp", "package/PipaWifiPcie.h", "package/PipaAirport.cpp", "package/PipaAirport.h", "package/PipaEthernet.cpp", "package/ElishEthernet.cpp", "package/WifiPcieBoard.h", "package/WifiScan*.h", "drivers/PipaAth11kWifi/**", "package/elish-hw/radio/**"]
+inputs = ["QCA6390 (17cb:1101) on PCIe0 (BAR0 0x60300000, Gen2 x1) for Wi-Fi and QUP0 SE6 UART for Bluetooth; firmware from the stock NON-HLOS.bin and BTFM.bin."]
+configuration = ["Kernel arg elish-eth=1; radio stages elish-radio=1, elish-wifi=<stage>, elish-bt=<bits>; ELISH_RADIO_FIRMWARE_DIR embeds the stock blobs and ELISH_QCA_BLUETOOTH_DIR pins QcaBluetooth."]
+procedure = ["Build the display archive with the radio sources; boot and read the ELISH WIFI and ELISH BT lines from the serial log."]
+findings = ["The radio README records on the tablet that elish-radio=1 elish-wifi=2 elish-bt=3 brought PCIe0 up to endpoint 17cb:1101 (stage=17) and the Bluetooth ROM to HCI_Reset (stage=13), and that elish-bt=1 loaded htbtfw20.tlv and htnv20.bin."]
+completion = ["Wi-Fi joins a network and Bluetooth pairs a device."]
+limits = ["Those stage probes were recorded on the iPadOS 17 bring-up path; the macOS 27 network path is not yet booted. Firmware blobs are not committed."]
+next_action = ["Build with the stock firmware directories and test Wi-Fi and Bluetooth under macOS 27.3."]
+evidence = [
+  {kind = "source", reference = "package/elish-hw/radio/README.md", result = "QCA6390 rail, pin and firmware notes with tablet stage logs"},
+  {kind = "source", reference = "drivers/PipaAth11kWifi/README.md", result = "ath11k PCIe driver component for QCA6390"},
+]
+
+[[area]]
+id = "cellular"
+status = "not-applicable"
+components = []
+paths = ["docs/**", "dts/elish.dts"]
+inputs = ["M2105K81AC is the Wi-Fi only Xiaomi Pad 5 Pro."]
+configuration = ["None."]
+procedure = ["None."]
+findings = ["No modem is enabled in the elish device tree or board payload."]
+completion = ["None."]
+limits = ["No modem on this model."]
+next_action = ["None."]
+evidence = [
+  {kind = "source", reference = "dts/elish.dts", result = "no modem in use"},
+]
+
+[[area]]
+id = "audio"
+status = "planned"
+components = []
+paths = ["docs/**", "package/**"]
+inputs = ["elish speaker and microphone topology; pipa's AW88261 and ADSP audio stack is not ported."]
+configuration = ["None yet."]
+procedure = ["None yet."]
+findings = ["docs/MERGE-2026-12-31.md lists the audio topology among the unverified hardware variables; no audio driver is staged in this repository."]
+completion = ["macOS plays through the speakers."]
+limits = ["No audio code staged."]
+next_action = ["Map the elish audio topology from the stock device tree and port the IOAudio2 stack."]
+evidence = []
+
+[[area]]
+id = "power"
+status = "implemented"
+components = []
+paths = ["package/BootRamoops.c", "package/BootWatchdogPolicy.c", "package/elish-hw/ElishBacklight.cpp", "package/elish-hw/ElishCpuFreq.cpp", "scripts/build-boot-progress.py", "scripts/build-platform-power.py", "socs/sm8250/patches/xnu-12377/sheng-platform-power.patch", "board.toml"]
+inputs = ["PM8150 and PM8150B PMIC, KTZ8866 backlight, SM8250 RPMh power domains."]
+configuration = ["Kernel args sheng-disable-watchdogd=0 and wdt=-1; BootRamoops restart path via PON_SOFT_RB_SPARE, PS_HOLD and IMEM; BootWatchdogPolicy trims 20 daemons."]
+procedure = ["Build the boot-progress archive with scripts/build-boot-progress.py; RAM boot and read the boot stage lines."]
+findings = ["The merge took pipa 2026-12-30 BootRamoops improvements (msg_busy spinlock, SPMI PON warm reset, PE_halt_restart to fastboot, ramoops-quiet overriding pipa-perf) while keeping the elish telemetry periods and conservative watchdog policy; no battery or charger driver is staged."]
+completion = ["macOS reports battery and charging and the backlight is controllable."]
+limits = ["No battery or charger driver; power paths are not yet tested on elish hardware under macOS 27.3."]
+next_action = ["Port a battery and charger driver for elish PM8150B and test the restart path."]
+evidence = [
+  {kind = "source", reference = "package/BootRamoops.c", result = "ramoops boot log and fastboot restart path"},
+  {kind = "source", reference = "package/elish-hw/ElishBacklight.cpp", result = "KTZ8866 backlight driver"},
+]
+
+[[area]]
+id = "packaging"
+status = "implemented"
+components = []
+paths = ["board.toml", "configs/**", "dts/**", "feeds.toml", "scripts/build-*.py", "scripts/make-*.py", "scripts/prepare-arm64e-rootfs.py", "scripts/rewrite-arm64e-pac.py", "scripts/inject-hid-personality.py", "socs/**", ".github/workflows/**"]
+inputs = ["UniXNU payload and runtime builders; owner-supplied UniversalMac_27.3_26C5035r_Restore.ipsw; stock ROM firmware for touch and radio; external elish-uefi overlay."]
+configuration = ["board.toml [payload] volume=ELISHESP size_mib=224; [bootimg.image] header_version=1 pagesize=4096 base=0 kernel_offset=0x8000 tags_offset=0x1e00000; [payload.adt] tool=scripts/make-elish-macos-adt.py chip_id=6050."]
+procedure = ["./unixnu defconfig elish_macos_defconfig -D <device> --os macos-27; ./unixnu build kernel -D <device> --os macos-27; or .github/workflows/macos-build.yml."]
+findings = ["No Apple binaries are committed; the IPSW and vendor DXE or dtb come from the owner. The macOS build workflow falls back to kernel-only output when the private firmware release is unavailable."]
+completion = ["The boot image builds from the owner's inputs."]
+limits = ["Not compiled yet; the display build needs the extracted 26C5035r kernelcache and a full boot.img needs the private firmware release assets."]
+next_action = ["Run macos-build.yml on a macos-26 runner and publish the kernel artifact."]
+evidence = [
+  {kind = "source", reference = "board.toml", result = "payload, ADT and boot image configuration"},
+  {kind = "source", reference = ".github/workflows/macos-build.yml", result = "macos-26 build workflow"},
+  {kind = "source", reference = "scripts/make-elish-macos-adt.py", result = "ADT generator"},
+]
+
+[[area]]
+id = "diagnostics"
+status = "implemented"
+components = []
+paths = ["scripts/check-elish-macos27.py", "scripts/test-*.py", "package/SwPacTests.c", "package/SwPacPatcherTests.c", "package/Boot*Probe*.c", "package/BootRamoops.c", "package/KeyStoreProbe.cpp", "package/SoftwareAesProbe.cpp", "package/GpuProbe.cpp", "package/LegacyDisplayProbe.cpp", "tools/**"]
+inputs = ["Host tests per subsystem and the combined offline check script; serial ramoops log via BootRamoops."]
+configuration = [".github/workflows/test.yml and macos-build.yml run the offline checks on macOS runners."]
+procedure = ["python3 scripts/check-elish-macos27.py"]
+findings = ["Re-run on a macOS host (Xcode 27.3, Apple clang, Python 3.14): scripts/check-elish-macos27.py passes ADT generation and byte verification for macOS 27 (17,988 bytes) and iPadOS 17 (13,452 bytes), SW-PAC Tier 1 instruction/container/rootfs tests, Tier 2/3 C11 host tests and the arm64e patcher cross-compile; the 190/190 XNU patch series check and elish-uefi overlay audit are skipped because the sibling xnu-12377.121.6 and elish-uefi checkouts are absent."]
+completion = ["All host checks pass in CI and a device log is attached."]
+limits = ["No device log attached; this host lacks ld64.lld, lld-link, dtc and mformat, so the full kernel and boot.img still need the macos-26 CI workflow or a host with those tools."]
+next_action = ["Run macos-build.yml on a macos-26 runner and attach the kernel build log."]
+evidence = [
+  {kind = "source", reference = "scripts/check-elish-macos27.py", result = "combined offline verification script"},
+  {kind = "source", reference = "docs/MERGE-2026-12-31.md", result = "recorded offline verification results"},
+]

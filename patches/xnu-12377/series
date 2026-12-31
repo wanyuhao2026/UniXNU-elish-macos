@@ -1,0 +1,32 @@
+# Device XNU 12377 patches for Xiaomi Pad 5 Pro Wi-Fi (elish, SM8250-AC / ARMv8.2-A without FEAT_PAuth).
+# Applied by device:patches/xnu-12377/series AFTER arch:patches/xnu/series (native-pac-keys.patch,
+# native-pac-arm64-user-jop.patch, native-4k-shared-region-slide.patch, arm64e-threaded-starts.patch),
+# soc:patches/xnu-12377/series and os:patches/xnu/series.
+#
+# 01-11  SW-PAC 3-tier base (03 and 07 refreshed from pipa 2026-12-30: SP1 GPR-only trap return,
+#        Terminal stderr trace; the old [ws-iomfb] IOUserClient trace hunk was dropped upstream)
+# 12     elish-only: release-sleh BT PAC-fix guard
+# 13     elish-only: 32 KiB kernel stack with 64 KiB guard-page alignment (AMFI stack-shift safe)
+# 14     elish-only: disable non-panic stackshot_trap() (Debugger synch pending on cpu X)
+# 15-17  merged from pipa 2026-12-30 (Lyon-heng/UniXNU-pipa-macos27@58dc2e7):
+#        15 = pipa 12-gpu-addon-verify-recreate.patch
+#        16 = pipa 13-pipa-edge-prime-cpu.patch (edge-prime-cpu / GPU render lease scheduling)
+#        17 = pipa 14-macos-addon-daemons.patch (union-mount /private/var/ngpu/daemons)
+# Pipa 15-map-native-rodata.patch is not carried: native-rodata-segment.patch lives in the OS layer.
+01-sw-pac-config-and-keys.patch
+02-sw-pac-canonical-pointers.patch
+03-sw-pac-sleh-synchronous.patch
+04-macos-4k-512g-user-va.patch
+05-macos-lockdown-mode-state-public.patch
+06-smp-clean-cpu-ttep.patch
+07-trace-gpubundles-open-cs.patch
+08-decmpfs-swpac-verify-clean.patch
+09-swpac-skip-vmtc-revalidate.patch
+10-arm64e-iokit-kactive-ptmf.patch
+11-iodmacommand-dma-noncoherent.patch
+12-release-sleh-bt-pacfix-guard.patch
+13-kernel-stack-32k.patch
+14-disable-stackshot-trap.patch
+15-gpu-addon-verify-recreate.patch
+16-pipa-edge-prime-cpu.patch
+17-macos-addon-daemons.patch
