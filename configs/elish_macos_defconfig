@@ -22,6 +22,9 @@ CONFIG_XNU_SW_PAC=y
 
 # SM8250 UFS 3.1 root storage (LUN 0 userdata LBA 0x290000..0x1d387fa @ 4096 B/LBA)
 CONFIG_XNU_SOURCE_STORAGE=y
+# Keeps the libShengUfs.a force-load and the boot-progress gate; the source-storage glue registers
+# NativeUfs after IOStorageFamily loads and starts it directly, so patches/xnu-12377/18-no-native-ufs-personality.patch
+# removes the early KernelConfigTables personality that matched before the class existed.
 CONFIG_XNU_NATIVE_UFS=y
 CONFIG_XNU_NATIVE_UFS_ARCHIVE="{tree}/build/elish-ufs/libElishUfs.a"
 CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"

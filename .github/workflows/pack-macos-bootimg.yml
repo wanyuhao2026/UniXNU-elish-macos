@@ -211,6 +211,8 @@ jobs:
               "arm64_maxoffset=0x7ffe000000",
               "boot-payload-release=1",
               "armcpu-edge=1",
+              "native-ufs-root=1",
+              "native-ufs-root-noverify=1",
               *extra_kargs,
           ]
           m1_payload = (

@@ -12,6 +12,8 @@
 #        15 = pipa 12-gpu-addon-verify-recreate.patch
 #        16 = pipa 13-pipa-edge-prime-cpu.patch (edge-prime-cpu / GPU render lease scheduling)
 #        17 = pipa 14-macos-addon-daemons.patch (union-mount /private/var/ngpu/daemons)
+# 18     elish-only: drop the early NativeUfs KernelConfigTables personality; the source-storage glue
+#        registers NativeUfs at runtime after IOStorageFamily loads and starts it directly
 # Pipa 15-map-native-rodata.patch is not carried: native-rodata-segment.patch lives in the OS layer.
 01-sw-pac-config-and-keys.patch
 02-sw-pac-canonical-pointers.patch
@@ -30,3 +32,4 @@
 15-gpu-addon-verify-recreate.patch
 16-pipa-edge-prime-cpu.patch
 17-macos-addon-daemons.patch
+18-no-native-ufs-personality.patch

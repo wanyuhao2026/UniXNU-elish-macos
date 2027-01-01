@@ -1,0 +1,23 @@
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index 2f374b7..0481294 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -91,18 +91,5 @@ const char * gIOKernelConfigTables =
+     "     'IOResourceMatch' = IOBSD;"
+     "     'IOProbeScore'    = 1000:32;"
+     "   }"
+-#endif
+-#if defined(XNU_NATIVE_UFS) && XNU_NATIVE_UFS
+-    "   ,{"
+-    "     'IOClass'         = NativeUfs;"
+-    "     'IOProviderClass' = IOPlatformDevice;"
+-    "     'IOProbeScore'    = 1000:32;"
+-    "   }"
+-    "   ,{"
+-    "     'IOClass'         = NativeUfs;"
+-    "     'IOMatchCategory' = NativeUfsRoot;"
+-    "     'IOProviderClass' = IOPlatformExpertDevice;"
+-    "     'IOProbeScore'    = 500:32;"
+-    "   }"
+ #endif
+     ")";
