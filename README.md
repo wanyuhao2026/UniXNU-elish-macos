@@ -29,7 +29,7 @@
 
 ## 2026-12-31 `pipa` 12-30 拼裝狀態（分支 `merge/pipa-2026-12-31`）
 
-> **HOST-STAGED ONLY：尚未編譯，也尚未在 `elish` 真機開機過。** 完整來源、已併／延後清單、驗證結果與下一步見 [`docs/MERGE-2026-12-31.md`](docs/MERGE-2026-12-31.md)。
+> **CI 已編譯出 kernel-only `kernel.macho`（GitHub Actions 運行 [53067010266](https://github.com/wanyuhao2026/UniXNU-elish-macos/actions/runs/53067010266)，commit `53a8418`，sha256 `3c4deee7…`，無 GPU／觸控／藍牙韌體）；尚未打包 `boot.img`，也尚未在 `elish` 真機開機過。** 完整來源、已併／延後清單、驗證結果與下一步見 [`docs/MERGE-2026-12-31.md`](docs/MERGE-2026-12-31.md)。
 
 - XNU patch series 已併入 pipa 12-30 的 `03`/`07` 更新、新增 `15`/`16`/`17`，保留 elish 專屬 `12`/`13`/`14`（commit `30e9f63`），`check_xnu.py` → **190 / 190 patches applied**。
 - `package/BootRamoops.c` 取 pipa 12-30 通用 bring-up 改進（`msg_busy`、SPMI warm reset、halt/panic → fastboot、PON 診斷、`ramoops-quiet` 顯式覆寫 `pipa-perf`），但保留 elish 預設 quiet off 與 telemetry 週期；未引入 elish pinned 驅動不存在的 pipa 計數器符號。
