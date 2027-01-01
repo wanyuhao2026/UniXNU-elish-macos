@@ -179,7 +179,7 @@ jobs:
           test -f "$IONET_DIR/IOEthernetController.h"
           echo "ELISH_IONETWORKING_FAMILY=$IONET_DIR" >> "$GITHUB_ENV"
 
-      - name: Fetch Adreno 650 driver, ArmSmmu4K, and private a650 firmware
+      - name: Fetch Adreno 650 driver, ArmSmmu4K, and a650 firmware
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
@@ -199,13 +199,25 @@ jobs:
             -p "a650_sqe.fw" \
             -D "$FW_DIR" \
             --clobber; then
-            shasum -a 256 "$FW_DIR"/*
-            echo "ELISH_GMU_FIRMWARE=$FW_DIR/a650_gmu.bin" >> "$GITHUB_ENV"
-            echo "ELISH_ZAP_FIRMWARE=$FW_DIR/a650_zap.elf" >> "$GITHUB_ENV"
-            echo "ELISH_SQE_FIRMWARE=$FW_DIR/a650_sqe.fw" >> "$GITHUB_ENV"
+            echo "a650 firmware: private release $PRIVATE_REPO (elish-a650-fw)"
+            test -s "$FW_DIR/a650_gmu.bin" && test -s "$FW_DIR/a650_sqe.fw" && test -s "$FW_DIR/a650_zap.elf"
           else
-            echo "::warning::Private a650 firmware unavailable (PRIVATE_REPO_TOKEN missing or release download failed); building without embedded Adreno firmware. Set PRIVATE_REPO_TOKEN with read access to $PRIVATE_REPO to enable GPU support."
+            rm -f "$FW_DIR/a650_gmu.bin" "$FW_DIR/a650_sqe.fw" "$FW_DIR/a650_zap.elf"
+            echo "::notice::Private a650 firmware unavailable (PRIVATE_REPO_TOKEN missing or release download failed); using pinned public firmware sources: linux-firmware @9a2a3333 for a650_gmu.bin/a650_sqe.fw and TheMuppets sm8250-common vendor repo @2d73e054 for a650_zap.elf."
+            curl -fsSL -o "$FW_DIR/a650_gmu.bin" \
+              "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a650_gmu.bin?id=9a2a3333228a853a6e1f0fbb4ce0176335c337df"
+            curl -fsSL -o "$FW_DIR/a650_sqe.fw" \
+              "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a650_sqe.fw?id=9a2a3333228a853a6e1f0fbb4ce0176335c337df"
+            curl -fsSL -o "$FW_DIR/a650_zap.elf" \
+              "https://raw.githubusercontent.com/TheMuppets/proprietary_vendor_xiaomi_sm8250-common/2d73e05494ac377a596430baec051d6670c5d09b/proprietary/vendor/firmware/a650_zap.elf"
+            echo "df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c  $FW_DIR/a650_gmu.bin" | shasum -a 256 -c -
+            echo "c863ceac3a823af215205d7803776bfdc68098c2c2a5d2fd05b4aa77cd336b4b  $FW_DIR/a650_sqe.fw" | shasum -a 256 -c -
+            echo "d6cc281beb3b94d16a99b002ae26a7cab9d60481975d40dd60e5a2c24fe21a09  $FW_DIR/a650_zap.elf" | shasum -a 256 -c -
           fi
+          shasum -a 256 "$FW_DIR"/*
+          echo "ELISH_GMU_FIRMWARE=$FW_DIR/a650_gmu.bin" >> "$GITHUB_ENV"
+          echo "ELISH_ZAP_FIRMWARE=$FW_DIR/a650_zap.elf" >> "$GITHUB_ENV"
+          echo "ELISH_SQE_FIRMWARE=$FW_DIR/a650_sqe.fw" >> "$GITHUB_ENV"
 
       - name: Fetch NT36523 touch refs, QcomGeniSpi, and private touch firmware
         env:
