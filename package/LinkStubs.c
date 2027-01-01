@@ -98,7 +98,7 @@ void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = 0;
 boolean_t (*arm64_platform_idle_enter_hook)(void *cpu_id, boolean_t no_local_timer,
     boolean_t (*migrate_local_timers)(void)) = 0;
 void (*arm64_platform_idle_resume_hook)(void *cpu_id) = 0;
-int sheng_sched_has_active_gpu_render(void) { return 0; }
+/* sheng_sched_has_active_gpu_render() is defined by XNU patch 16 in osfmk/kern/sched_prim.c. */
 volatile u32 sheng_system_sleeping = 0;
 
 /* Optional USB debug console & direct UFS store readv hooks (NativeUfs / NativeRamBlock) */
