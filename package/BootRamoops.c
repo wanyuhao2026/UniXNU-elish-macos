@@ -572,6 +572,15 @@ static void touch_row(const char *prefix, const char *row, unsigned cap) {
   text[n] = 0;
   if (n) line(prefix, text);
 }
+// The same row on the kernel console too: the GPU bring-up rows (gpu_status) are the only record of how far pipa-gpu=12 got,
+// and the console is the channel a photograph of the screen can read (the ramoops ring is not reachable on this tablet).
+static void touch_row_console(const char *prefix, const char *row, unsigned cap) {
+  char text[128];
+  unsigned n = 0;
+  for (; n < cap && n < sizeof text - 1 && row[n]; ++n) text[n] = row[n];
+  text[n] = 0;
+  if (n) line_console(prefix, text);
+}
 static void touch_status(void) {
   if (!&native_touch_stage_req || !&native_touch_rows || !&native_touch_trace || !native_touch_stage_req) return;
   for (unsigned i = 0; i < 4; ++i) touch_row("touch: ", native_touch_rows[i], sizeof native_touch_rows[i]);
@@ -909,7 +918,8 @@ static void ddr_status(void) {
 
 // The GPU bring-up (GpuProbe.cpp, pipa-gpu=<mode>): each row whose text changed, and its step every 10 s while it runs (a hang
 // in a register read leaves the step it was at). Once the device is published its live row changes every few seconds; only that
-// row is written then.
+// row is written then. These rows are mirrored to the kernel console as well as the ring, so a photograph of the screen shows
+// whether mode 12 reached AGXAccelerator/Metal or stopped earlier (gpu: GPU m12 ..., METAL ok / METAL stopped at ..., step N).
 extern char native_gpu_rows[31][120] __attribute__((weak_import));
 extern volatile unsigned native_gpu_changes __attribute__((weak_import));
 extern volatile unsigned native_gpu_step __attribute__((weak_import));
@@ -919,7 +929,7 @@ static void gpu_status(int periodic) {
   if (periodic && native_gpu_step != 99) {
     char text[32];
     snprintf(text, sizeof text, "step %u", native_gpu_step);
-    line("gpu: ", text);
+    line_console("gpu: ", text);
   }
   unsigned changes = native_gpu_changes;
   if (changes == logged) return;
@@ -928,7 +938,7 @@ static void gpu_status(int periodic) {
   for (unsigned i = 0; i < 31; ++i) {
     if (!strncmp(last[i], native_gpu_rows[i], sizeof last[i])) continue;
     strlcpy(last[i], native_gpu_rows[i], sizeof last[i]);
-    touch_row("gpu: ", last[i], sizeof last[i]);
+    touch_row_console("gpu: ", last[i], sizeof last[i]);
   }
 }
 
