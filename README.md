@@ -29,7 +29,7 @@
 
 ## 2026-12-31 `pipa` 12-30 拼裝狀態（分支 `merge/pipa-2026-12-31`）
 
-> **CI 已編譯出 kernel-only `kernel.macho`（GitHub Actions 運行 [53067010266](https://github.com/wanyuhao2026/UniXNU-elish-macos/actions/runs/53067010266)，commit `53a8418`，sha256 `3c4deee7…`，無 GPU／觸控／藍牙韌體）；尚未打包 `boot.img`，也尚未在 `elish` 真機開機過。** 完整來源、已併／延後清單、驗證結果與下一步見 [`docs/MERGE-2026-12-31.md`](docs/MERGE-2026-12-31.md)。
+> **已在本機打包 kernel-only `boot.img`（`out/bootimg-m1/boot-macos27-m1.img`，170,348,544 bytes，sha256 `dc828df6…`；內含自編譯的 `SILICIUM_UEFI.fd` `194fba3e…`、清空 `/chosen` 的 `elish.dtb` `2ccaf30b…` 與 PAC 改寫後的 kernel-only `kernel.macho`，無 GPU／觸控／藍牙韌體、無 Data ramdisk）；尚未在 `elish` 真機開機過。** 完整來源、已併／延後清單、驗證結果與下一步見 [`docs/MERGE-2026-12-31.md`](docs/MERGE-2026-12-31.md)。
 
 - XNU patch series 已併入 pipa 12-30 的 `03`/`07` 更新、新增 `15`/`16`/`17`，保留 elish 專屬 `12`/`13`/`14`（commit `30e9f63`），`check_xnu.py` → **190 / 190 patches applied**。
 - `package/BootRamoops.c` 取 pipa 12-30 通用 bring-up 改進（`msg_busy`、SPMI warm reset、halt/panic → fastboot、PON 診斷、`ramoops-quiet` 顯式覆寫 `pipa-perf`），但保留 elish 預設 quiet off 與 telemetry 週期；未引入 elish pinned 驅動不存在的 pipa 計數器符號。
@@ -54,17 +54,15 @@
 - `elish-uefi/Platforms/Xiaomi/elishPkg/elish.fdf` 第 100 行仍引用 `pipa/AcpiTables.inf`（上游 WIP）
 - `elish-uefi/Resources/Configs/elish.toml` 写的是 `pagesize=2048 / base=0x10000000 / tags_offset=0x100`，而真机跑通的 `UniXNU-elish/board.toml` 用的是 `pagesize=4096 / base=0 / tags_offset=0x1e00000`；打包 `boot.img` 时以真机参数为准并核对 ABL 返回结果
 
-## 距离真正编译出可上机 `boot.img` 的剩余阻塞项
+## 距离完整可上机 `boot.img` 的剩余阻塞项
 
-1. **宿主工具链缺口**（当前本机：macOS 26.7.4 `x86_64`，仅装了 CommandLineTools）：
-   - 缺少完整 `/Applications/Xcode.app`（`iig`、`iphoneos` SDK、`ld-classic`）——或者使用已备好的 `.github/workflows/macos-build.yml` 在 GitHub `macos-26` runner 上构建
-   - 缺少 Python 3.11+（`UniXNU` 构建驱动依赖标准库 `tomllib`）
-   - 缺少 Homebrew 工具：`llvm`（`ld64.lld`/`lld-link`）、`dtc`、`mtools`、`cmake`、`ninja`、`adb`/`fastboot`
+1. **宿主机工具链**（已在本机 macOS 27.3.1 / arm64 补齐）：Xcode 27.3、Homebrew `llvm`/`lld` 23.1.8、`dtc` 1.8.1、`mtools` 4.0.51、Python 3.14.8；`./unixnu build firmware`、`build payload`、`bootimg` 均已在本机跑通，产出 `out/bootimg-m1/boot-macos27-m1.img`（2027-01-01，详见 `docs/MERGE-2026-12-31.md`）。
 2. **外部输入文件**：
-   - `UniversalMac_27.3_26C5035r_Restore.ipsw`（用于提取 kernelcache、trustcache、SystemOS/OS 镜像）
-   - `elish` 原厂固件提取的 `Binaries/elish/` 厂商 DXE 驱动及 `elish.dtb`（不随 Git 仓库分发）
+   - `UniversalMac_27.3_26C5035r_Restore.ipsw`（用于提取 kernelcache、trustcache、SystemOS/OS 镜像；当前 payload 尚无 Data ramdisk 与 trust cache）
+   - `elish` 原厂 `Binaries/elish/` 已由本机连接实机 `xbl_a` 抽出（不随 Git 分发）；`elish.dtb` 由实机 `/sys/firmware/fdt` 清空 `/chosen` 后以 `dtc` 重编译（939,904 bytes）
+   - 完整功能的 GPU（a650）／触控（NT36523）／QCA6390 Wi-Fi 与蓝牙固件仍来自私有仓库，尚未嵌入
 3. **代码适配待补齐**（继承自 `UniXNU-pipa-macos27` 已知待办）：
    - `build-gop-legacy-display.py` 目前仍是 iPadOS 17.7.11 绑定，需要从 `26C5035r` kernelcache 生成 macOS 27 类绑定
-   - 真机上尚未验证 ARMv8.2-A + 软件 PAC 运行 `arm64e` macOS 27.3
+   - 真机上尚未验证 ARMv8.2-A + 软件 PAC 运行 `arm64e` macOS 27.3；kernel-only `boot.img` 尚未 `fastboot boot`
 4. **ChatGPT 旧版私有附件**（可选）：
    - 会话里的 `elish-adt-v0.1.zip` ~ `elish-xnu-lab-v0.8.zip` 位于你的私人 ChatGPT Library，本机无法直接拉取；若需要合并其中内容，下载后放到本工作区即可。
