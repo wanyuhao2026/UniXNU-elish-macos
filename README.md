@@ -7,12 +7,13 @@
 - [`DevEslam1/UniXNU-pipa-macos27`](https://github.com/DevEslam1/UniXNU-pipa-macos27)：同款骁龙 870（SM8250-AC）的 macOS 27.3 (`26C5035r`) 格式 2 工程，包含三层软件 PAC（`HAS_SW_PAC`）和 11 个 `xnu-12377` 补丁
 - [`UniXNU/UniXNU`](https://github.com/UniXNU/UniXNU)：主构建框架及 `macos-27.3-26C5035r` OS profile
 
-## 目标设备参数（已与 `UniXNU-elish` 核实）
+## 目标设备参数（已用连接实机 `7695b2d4` 的 `/proc/iomem` 与 GPT 核实）
 
-- 机型：小米平板 5 Pro Wi-Fi（`elish`，8GB + 256GB，BL 已解锁）
+- 机型：小米平板 5 Pro Wi-Fi（`elish`，6GB + 128GB，BL 已解锁）
 - SoC：Qualcomm Snapdragon 870（SM8250-AC / Kryo 585，ARMv8.2-A，无硬件 PAC）
-- DRAM：`base = 0x80000000`，8 GiB `dram_size = 0x200000000`（建议首次上机前用 `/proc/iomem` 复核）
-- `userdata`（LUN 0）：`first_lba = 0x290000`，`last_lba = 0x3b036ff`，`lba_bytes = 4096`
+- DRAM：`base = 0x80000000`，6 GiB `dram_size = 0x180000000`（`/proc/iomem` 实测：两个 bank `0x80000000+0x3cc00000`、`0xc0000000+0x140000000`，跨度 `0x80000000..0x200000000`，`MemTotal 5744652 kB`）
+- `userdata`（LUN 0）：`first_lba = 0x290000`，`last_lba = 0x1d387fa`（30640122），`lba_bytes = 4096`
+- `boot_a` / `boot_b`：各 192 MiB（49152 × 4 KiB）；`[payload] size_mib = 180` 使 `boot.img` 不超过分区
 - 时钟：硬件 `CNTFRQ_EL0 = 19200000 Hz`；macOS 27 通过 `timebase-hz=24000000 timebase-user=1` 按 `5/4` 缩放
 - 启动策略：优先 `fastboot boot` 临时启动 + GOP 软件渲染，不改写安卓分区
 
@@ -20,8 +21,8 @@
 
 | 子系统 | `pipa`（小米平板 6） | `elish`（小米平板 5 Pro Wi-Fi） |
 | --- | --- | --- |
-| 内存 | 16 GiB 升级机（`0x980000000`） | 8 GiB（`0x200000000`），`owned_memory_size` 设为 4 GiB |
-| 分区 LBA | `0x293000..0x1d387fa` | `0x290000..0x3b036ff` |
+| 内存 | 16 GiB 升级机（`0x980000000`） | 6 GiB（`0x180000000`），`owned_memory_size` 设为 4 GiB |
+| 分区 LBA | `0x293000..0x1d387fa` | `0x290000..0x1d387fa` |
 | 屏幕 | 1800×2880 双 DSI（144Hz） | 1600×2560 k81 双 CPhY（120Hz） |
 | 触摸 | Novatek NT36532 | Novatek NT36523（SPI QUPv3 SE4, IRQ TLMM 39, 无 reset GPIO） |
 | UEFI | `uefi-pipa` | `uefi-pipa @ 1f6a1520` + `elish-XNU/elish-uefi` 覆盖层 |

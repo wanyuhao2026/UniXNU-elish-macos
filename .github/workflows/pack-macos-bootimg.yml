@@ -220,7 +220,7 @@ jobs:
               'loader = "firmware"\n'
               'title = "elish M1: macOS 27.3 (26C5035r SW-PAC) entry"\n'
               'timeout = -1\n'
-              'dram_size = "0x200000000"\n'
+              'dram_size = "0x180000000"\n'
               'panic_screen = true\n'
               + extra_probe +
               'pmgr_symbol = ""\n'

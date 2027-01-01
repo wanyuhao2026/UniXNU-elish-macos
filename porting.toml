@@ -4,7 +4,7 @@ schema_version = 1
 name = "elish"
 soc = "SM8250-AC"
 os_profile = "macos-27.3-26C5035r"
-summary = "Xiaomi Pad 5 Pro Wi-Fi (M2105K81AC, elish, SM8250-AC): UniXNU Format 2 board for macOS 27.3 (26C5035r, arm64e, xnu-12377.121.6). Source tree assembled from elish-macos27-build and pipa 2026-12-30 updates; not compiled and not booted on elish hardware yet. Research use: Kryo 585 has no FEAT_PAuth, so the kernel relies on the three-tier software PAC stack."
+summary = "Xiaomi Pad 5 Pro Wi-Fi (M2105K81AC, elish, SM8250-AC): UniXNU Format 2 board for macOS 27.3 (26C5035r, arm64e, xnu-12377.121.6). Source tree assembled from elish-macos27-build and pipa 2026-12-30 updates; not compiled and not booted on elish hardware yet. Board values follow the connected 6+128 GB unit (serial 7695b2d4). Research use: Kryo 585 has no FEAT_PAuth, so the kernel relies on the three-tier software PAC stack."
 
 [[area]]
 id = "configuration"
@@ -27,6 +27,7 @@ procedure = [
 findings = [
   "The tree merges the elish-macos27-build base with pipa 2026-12-30 XNU updates: device series 03/07 refreshed, 15/16/17 added, elish-only 12/13/14 kept (docs/MERGE-2026-12-31.md).",
   "The upstream elish-uefi overlay is an external dependency: elish.fdf line 100 still references pipa/AcpiTables.inf and elish.toml pagesize=2048 conflicts with the device-working bootimg pagesize=4096, base=0, tags_offset=0x1e00000.",
+  "The connected unit (serial 7695b2d4, M2105K81AC, Android 13 / HyperOS V816.0.2.0.TKYCNXM, unlocked bootloader, Magisk root) is the 6 GB/128 GB tier; board.toml, dts/elish.dts, scripts and workflows use its measured values.",
 ]
 completion = ["defconfig resolves every component and ./unixnu build kernel --os macos-27 completes."]
 limits = ["Not compiled and not booted on elish hardware; this record covers a host-staged source tree."]
@@ -76,16 +77,17 @@ id = "memory"
 status = "implemented"
 components = []
 paths = ["dts/**", "scripts/make-elish-macos-adt.py", "board.toml", "package/SmmuBypass.h", "drivers/ShengUfs/Smmu*.h", "configs/elish_macos_defconfig"]
-inputs = ["8 GiB DRAM variant (0x80000000..0x280000000); the 6+128 GB unit measures banks 0x80000000+0x3cc00000 and 0xc0000000+0x140000000."]
-configuration = ["board.toml [payload] dram_size=0x200000000; [payload.adt] owned_memory_size=0x100000000 with 64 excluded and 64 outside ranges; [adt.chosen.u32] kernel-ctrr-to-be-enabled=0."]
-procedure = ["python3 scripts/make-elish-macos-adt.py --macos-identity --verify; RAM boot and inspect the handed-off memory map."]
-findings = ["SM8250 has no Apple CTRR hardware; kernel-ctrr-to-be-enabled=0 prevents the machine_routines.c assert in _bsd_init -> _sdt_init."]
+inputs = ["6 GiB DRAM on the connected 6+128 GB unit (serial 7695b2d4): /proc/iomem System RAM 0x80894000..0x1ffffffff and MemTotal 5744652 kB give the span 0x80000000..0x200000000 with banks 0x80000000+0x3cc00000 and 0xc0000000+0x140000000. The 8+256 GB tier spans 0x80000000..0x280000000."]
+configuration = ["board.toml [payload] dram_size=0x180000000; [payload.adt] owned_memory_size=0x100000000 with 64 excluded and 64 outside ranges; [adt.chosen.u32] kernel-ctrr-to-be-enabled=0."]
+procedure = ["python3 scripts/make-elish-macos-adt.py --macos-identity --dram-size 0x180000000 --verify; RAM boot and inspect the handed-off memory map."]
+findings = ["SM8250 has no Apple CTRR hardware; kernel-ctrr-to-be-enabled=0 prevents the machine_routines.c assert in _bsd_init -> _sdt_init.", "The connected 6+128 GB unit measures 6 GiB (span 0x80000000..0x200000000). dts/elish.dts carries one contiguous range because the schema-2 core ADT generator requires a single DRAM range and checks it against payload.dram_size; the 0x3400000 gap between the two banks is left to the darwinboot-memory-excluded table."]
 completion = ["The ADT memory map hands XNU the owned ranges and boot passes _sdt_init."]
-limits = ["Memory map is not yet verified on device; the 6+128 GB variant needs its own dram_size."]
-next_action = ["Check /proc/iomem on the target unit and add a 6 GB board value if needed."]
+limits = ["Memory map is not yet verified on device under macOS 27.3; the 6 GiB values come from the rooted Android /proc/iomem and /proc/meminfo."]
+next_action = ["Boot RAM-only and confirm the ADT memory map reaches _sdt_init."]
 evidence = [
-  {kind = "source", reference = "dts/elish.dts", result = "8 GiB memory range and cont_splash_region"},
+  {kind = "source", reference = "dts/elish.dts", result = "6 GiB memory range (0x80000000..0x200000000) and cont_splash_region"},
   {kind = "source", reference = "scripts/make-elish-macos-adt.py", result = "elish ADT generator for macOS 27.3 and iPadOS 17.7.11"},
+  {kind = "device", reference = "board.toml", command = "adb -s 7695b2d4 shell su -c 'cat /proc/iomem; cat /proc/meminfo'", result = "System RAM 0x80894000..0x1ffffffff, MemTotal 5744652 kB: 6 GiB DRAM span 0x80000000..0x200000000", revision = "7f5947911ea2930d45b860f92416df2fa8ab493d"},
 ]
 
 [[area]]
@@ -93,16 +95,17 @@ id = "storage"
 status = "implemented"
 components = ["RamBlock", "VirtioMmioBlock", "VerifiedRoot", "AppleKeyStoreState"]
 paths = ["drivers/ShengUfs/**", "scripts/build-elish-ufs.py", "scripts/build-verified-root-key.py", "scripts/build-pipa-storage-bindings.py", "scripts/build-pipa-ufs.py", "scripts/seal-fileset-fips-hmacs.py", "configs/elish_macos_defconfig", "board.toml"]
-inputs = ["UFS 3.1 host (qcom,ufshc) on SM8250, LUN0 userdata; macOS 27.3 OS, SystemOS and App windows inside userdata."]
+inputs = ["UFS 3.1 host (qcom,ufshc) on SM8250, LUN0 userdata; macOS 27.3 OS, SystemOS and App windows inside userdata.", "Connected 6+128 GB unit GPT (/dev/block/sda, 4096 B logical blocks, 245121024 x 512 B sectors): userdata sda34 LBA 2686976..30640122 (27953147 blocks); boot_a 145030..194181 and boot_b 393654..442805 (49152 blocks = 192 MiB each); androidboot.dtbo_idx is 12."]
 configuration = ["CONFIG_XNU_SOURCE_STORAGE=y, CONFIG_XNU_NATIVE_UFS=y, CONFIG_XNU_SOURCE_STORAGE_TABLES=userdata, CONFIG_XNU_NATIVE_RAM_BLOCK=y, CONFIG_XNU_OWNER_* chain with cache volume 6678E466-2F88-4C56-9408-DC7361BAA0BA and data volume 43FA62F8-51BF-45F7-8F5F-CDA6F646A43C; kernel args native-ufs-root=1, native-ufs-root-noverify=1, sheng-data-persist=2."]
 procedure = ["Build with --os macos-27; fastboot boot RAM-only and check the root volume mounts and launchd starts."]
-findings = ["drivers/ShengUfs vendors UniXNU/ShengUfs at e2b32cc with SM8250 GCC, UFS, ICE and PHY offsets in GccUfs.h and the qcom,ufshc match; userdata geometry 0x290000..0x3b036ff at 4096 B per LBA is the 8+256 GB reference."]
+findings = ["drivers/ShengUfs vendors UniXNU/ShengUfs at e2b32cc with SM8250 GCC, UFS, ICE and PHY offsets in GccUfs.h and the qcom,ufshc match; the connected 6+128 GB unit measures userdata LBA 0x290000..0x1d387fa (2686976..30640122) at 4096 B per LBA, while the 8+256 GB reference ends at 0x3b036ff."]
 completion = ["The root volume mounts, launchd starts and writes persist in the Data region."]
-limits = ["Not booted; the measured 6+128 GB unit uses LBA 2686976..30640122 and needs its own board.toml geometry."]
+limits = ["Not booted; the 6+128 GB geometry is measured from the rooted Android GPT, not yet exercised by UniXNU."]
 next_action = ["Boot RAM-only and attach the serial log."]
 evidence = [
   {kind = "source", reference = "drivers/ShengUfs/README.md", result = "SM8250 UFS driver vendoring and read-only probe stage"},
   {kind = "source", reference = "board.toml", result = "userdata LBA geometry and storage configuration"},
+  {kind = "device", reference = "board.toml", command = "adb -s 7695b2d4 shell su -c 'dd if=/dev/block/sda bs=4096 count=6 2>/dev/null | od -An -v -tx1' (GPT parsed on host)", result = "sda34 userdata LBA 2686976..30640122, 4096 B LBAs, GPT CRCs pass; boot_a/b 49152 blocks (192 MiB)", revision = "7f5947911ea2930d45b860f92416df2fa8ab493d"},
 ]
 
 [[area]]
@@ -226,9 +229,9 @@ status = "implemented"
 components = []
 paths = ["board.toml", "configs/**", "dts/**", "feeds.toml", "scripts/build-*.py", "scripts/make-*.py", "scripts/prepare-arm64e-rootfs.py", "scripts/rewrite-arm64e-pac.py", "scripts/inject-hid-personality.py", "socs/**", ".github/workflows/**"]
 inputs = ["UniXNU payload and runtime builders; owner-supplied UniversalMac_27.3_26C5035r_Restore.ipsw; stock ROM firmware for touch and radio; external elish-uefi overlay."]
-configuration = ["board.toml [payload] volume=ELISHESP size_mib=224; [bootimg.image] header_version=1 pagesize=4096 base=0 kernel_offset=0x8000 tags_offset=0x1e00000; [payload.adt] tool=scripts/make-elish-macos-adt.py chip_id=6050."]
+configuration = ["board.toml [payload] volume=ELISHESP size_mib=180; [bootimg.image] header_version=1 pagesize=4096 base=0 kernel_offset=0x8000 tags_offset=0x1e00000; [payload.adt] tool=scripts/make-elish-macos-adt.py chip_id=6050."]
 procedure = ["./unixnu defconfig elish_macos_defconfig -D <device> --os macos-27; ./unixnu build kernel -D <device> --os macos-27; or .github/workflows/macos-build.yml."]
-findings = ["No Apple binaries are committed; the IPSW and vendor DXE or dtb come from the owner. The macOS build workflow falls back to kernel-only output when the private firmware release is unavailable."]
+findings = ["No Apple binaries are committed; the IPSW and vendor DXE or dtb come from the owner. The macOS build workflow falls back to kernel-only output when the private firmware release is unavailable.", "boot_a and boot_b measure 49152 x 4 KiB = 192 MiB on the connected unit, so [payload] size_mib is 180 MiB: a 192 MiB volume plus the shim, FD and DTB does not fit the partition."]
 completion = ["The boot image builds from the owner's inputs."]
 limits = ["Not compiled yet; the display build needs the extracted 26C5035r kernelcache and a full boot.img needs the private firmware release assets."]
 next_action = ["Run macos-build.yml on a macos-26 runner and publish the kernel artifact."]
@@ -246,7 +249,7 @@ paths = ["scripts/check-elish-macos27.py", "scripts/test-*.py", "package/SwPacTe
 inputs = ["Host tests per subsystem and the combined offline check script; serial ramoops log via BootRamoops."]
 configuration = [".github/workflows/test.yml and macos-build.yml run the offline checks on macOS runners."]
 procedure = ["python3 scripts/check-elish-macos27.py"]
-findings = ["Re-run on a macOS host (Xcode 27.3, Apple clang, Python 3.14): scripts/check-elish-macos27.py passes ADT generation and byte verification for macOS 27 (17,988 bytes) and iPadOS 17 (13,452 bytes), SW-PAC Tier 1 instruction/container/rootfs tests, Tier 2/3 C11 host tests and the arm64e patcher cross-compile; the 190/190 XNU patch series check and elish-uefi overlay audit are skipped because the sibling xnu-12377.121.6 and elish-uefi checkouts are absent."]
+findings = ["Re-run on a macOS host (Xcode 27.3, Apple clang, Python 3.14) with the connected 6+128 GB unit values (dram_size 0x180000000, userdata 0x290000..0x1d387fa, size_mib 180): scripts/check-elish-macos27.py passes ADT generation and byte verification for macOS 27 (17,988 bytes) and iPadOS 17 (13,452 bytes), SW-PAC Tier 1 instruction/container/rootfs tests, Tier 2/3 C11 host tests and the arm64e patcher cross-compile; the 190/190 XNU patch series check and elish-uefi overlay audit are skipped because the sibling xnu-12377.121.6 and elish-uefi checkouts are absent."]
 completion = ["All host checks pass in CI and a device log is attached."]
 limits = ["No device log attached; this host lacks ld64.lld, lld-link, dtc and mformat, so the full kernel and boot.img still need the macos-26 CI workflow or a host with those tools."]
 next_action = ["Run macos-build.yml on a macos-26 runner and attach the kernel build log."]

@@ -6,13 +6,13 @@ and macOS 27.3 26C5035r (--macos-identity, Mac17,11 / K114cAP, xnu-12377.121.6).
 
 Hardware values verified from elish-XNU/UniXNU-elish (updated 2026-12-19) and
 SM8250 mainline constants:
-  - DRAM base: 0x80000000; 8 GiB variant size = 0x200000000 (6+128 / 8+256 tiers)
+  - DRAM base: 0x80000000; 6 GiB variant size = 0x180000000 (measured 6+128 GB; 8+256 GB is 0x200000000)
   - arm-io APSS window: 0x17000000 / size 0x08000000
   - GICv3 distributor: 0x17a00000 / 0x10000, redistributor: 0x17a60000 / 0x100000 (stride 0x20000)
   - Hardware arch timer (CNTFRQ_EL0): 19200000 Hz (19.2 MHz).
     macOS 27 scales ticks by exact 5/4 via boot-arg `timebase-hz=24000000` (+ `timebase-user=1`).
   - Kryo 585 cores: 0x000..0x300 Cortex-A55 (E), 0x400..0x700 Cortex-A77 (P)
-  - Userdata GPT (LUN 0, elish-XNU/UniXNU-elish): LBA 0x290000..0x3b036ff @ 4096 B/LBA
+  - Userdata GPT (LUN 0, measured 6+128 GB): LBA 0x290000..0x1d387fa @ 4096 B/LBA (8+256 GB ends at 0x3b036ff)
   - macOS 27 /defaults additions from UniXNU profiles/os/macos-27.3-26C5035r/profile.toml:
     insecure_hpr=1, fp-identity-scrambler-version=2
 """
@@ -26,7 +26,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 
 DRAM_BASE = 0x80000000
-DEFAULT_DRAM_SIZE = 0x200000000   # 8 GiB elish (8+256GB tier)
+DEFAULT_DRAM_SIZE = 0x180000000   # 6 GiB elish (6+128GB tier, measured on unit 7695b2d4)
 ARMIO_BASE = 0x17000000
 ARMIO_SIZE = 0x08000000
 GIC_DIST = 0x17A00000
@@ -141,9 +141,9 @@ def main():
                         default=ROOT / 'build/elish/boot/macos27.adt')
     parser.add_argument('--dram-size', type=lambda v: int(v, 0),
                         default=DEFAULT_DRAM_SIZE,
-                        help='Observed DRAM size (default 0x200000000 for 8 GiB elish)')
+                        help='Observed DRAM size (default 0x180000000 for 6 GiB elish)')
     parser.add_argument('--owned-memory-size', type=lambda v: int(v, 0), default=0x100000000,
-                        help='DarwinBoot contiguous window request (default 4 GiB for 8 GiB RAM)')
+                        help='DarwinBoot contiguous window request (default 4 GiB; fits 6 GiB and 8 GiB elish)')
     parser.add_argument('--owned-memory-excluded-ranges', type=int, default=64)
     parser.add_argument('--owned-memory-outside-ranges', type=int, default=64)
     parser.add_argument('--loader-inputs', action='store_true')
@@ -166,7 +166,7 @@ def main():
     args = parser.parse_args()
 
     if args.dram_size <= 0:
-        parser.error('--dram-size must be nonzero (elish 8 GiB = 0x200000000)')
+        parser.error('--dram-size must be nonzero (elish 6 GiB = 0x180000000, 8 GiB = 0x200000000)')
     if (args.unique_chip_id is None) != (args.chip_id is None):
         parser.error('--unique-chip-id and --chip-id must be supplied together')
     if not (0x10000000 <= args.owned_memory_size <= 0x200000000) or args.owned_memory_size % 0x200000:

@@ -131,7 +131,7 @@ def main():
             [
                 sys.executable, 'scripts/make-elish-macos-adt.py',
                 '--macos-identity',
-                '--dram-size', '0x200000000',
+                '--dram-size', '0x180000000',
                 '--owned-memory-size', '0x100000000',
                 '--loader-inputs',
                 '--packed-data-ramdisk',
@@ -148,7 +148,7 @@ def main():
             [
                 sys.executable, 'scripts/make-elish-macos-adt.py',
                 '--ipad-identity',
-                '--dram-size', '0x200000000',
+                '--dram-size', '0x180000000',
                 '--owned-memory-size', '0x100000000',
                 '--verify',
                 '--output', 'build/elish/boot/ipados17.adt',

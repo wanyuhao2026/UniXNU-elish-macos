@@ -1,4 +1,4 @@
-# Kernel configuration for Xiaomi Pad 5 Pro Wi-Fi (elish, SM8250-AC, 8GB+256GB)
+# Kernel configuration for Xiaomi Pad 5 Pro Wi-Fi (elish, SM8250-AC, 6GB+128GB)
 # Target OS: macOS 27.3 (26C5035r, xnu-12377.121.6, arm64e + 3-tier HAS_SW_PAC)
 #
 # Merged after arch:configs/common.config, soc:configs/sm8250.config, and os:configs/macos.config.
@@ -20,7 +20,7 @@ CONFIG_XNU_SHENG_PMGR=y
 CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
 CONFIG_XNU_SW_PAC=y
 
-# SM8250 UFS 3.1 root storage (LUN 0 userdata LBA 0x290000..0x3b036ff @ 4096 B/LBA)
+# SM8250 UFS 3.1 root storage (LUN 0 userdata LBA 0x290000..0x1d387fa @ 4096 B/LBA)
 CONFIG_XNU_SOURCE_STORAGE=y
 CONFIG_XNU_NATIVE_UFS=y
 CONFIG_XNU_NATIVE_UFS_ARCHIVE="{tree}/build/elish-ufs/libElishUfs.a"

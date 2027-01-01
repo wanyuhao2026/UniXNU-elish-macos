@@ -1,4 +1,4 @@
-# UniXNU Format 2 board definition for Xiaomi Pad 5 Pro Wi-Fi (elish, SM8250-AC, 8GB+256GB).
+# UniXNU Format 2 board definition for Xiaomi Pad 5 Pro Wi-Fi (elish, SM8250-AC, 6GB+128GB, measured unit).
 #
 # Grounded in two real upstream repositories cloned into ../ :
 #   - elish-XNU/UniXNU-elish (hardware-proven iPadOS 17.7.11 bring-up on elish, updated 2026-12-19)
@@ -17,7 +17,7 @@ name = "elish"
 soc = "SM8250-AC"
 soc_source = "sm8250"
 os_profile = "macos-27.3-26C5035r"
-description = "Xiaomi Pad 5 Pro Wi-Fi (M2105K81AC, elish, SM8250-AC, 8GB+256GB)"
+description = "Xiaomi Pad 5 Pro Wi-Fi (M2105K81AC, elish, SM8250-AC, 6GB+128GB)"
 kit = "elish"
 
 [package]
@@ -47,10 +47,11 @@ include = [
   "AdrenoFirmware",
 ]
 
-# Real measured userdata partition from elish-XNU/UniXNU-elish/board.toml (LUN 0 GPT)
+# Measured LUN 0 GPT userdata partition on the connected 6+128 GB unit (serial 7695b2d4):
+# LBA 2686976..30640122 at 4096 B per LBA (27953147 blocks); the 8+256 GB tier ends at 0x3b036ff.
 [userdata]
 first_lba = 0x290000
-last_lba = 0x3b036ff
+last_lba = 0x1d387fa
 lba_bytes = 4096
 
 [kernel]
@@ -129,12 +130,14 @@ tags_offset = 0x1e00000
 
 [payload]
 volume = "ELISHESP"
-size_mib = 224
+# boot_a/b measure 49152 x 4 KiB = 192 MiB; 180 MiB leaves room for the shim, FD and DTB in the boot image.
+size_mib = 180
 loader = "firmware"
 title = "Xiaomi Pad 5 Pro (elish): macOS 27.3 (26C5035r, SW-PAC)"
 timeout = -1
-# 8 GiB variant (8+256GB). Re-confirm via `adb shell su -c 'cat /proc/iomem'` on first device pass.
-dram_size = "0x200000000"
+# Measured on the connected 6+128 GB unit: /proc/iomem System RAM ends at 0x1ffffffff and MemTotal is
+# 5744652 kB, giving a 6 GiB span 0x80000000..0x200000000 (banks 0x80000000+0x3cc00000 and 0xc0000000+0x140000000).
+dram_size = "0x180000000"
 panic_screen = true
 panic_reset = 8
 # Minimal bring-up args: CPU GOP rendering first (1600x2560 @ 2x), no GPU addon yet.
