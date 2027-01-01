@@ -85,6 +85,7 @@ extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg
 extern int kernel_thread_start(void (*continuation)(void *, int), void *parameter, void **new_thread);
 extern void thread_deallocate(void *thread);
 extern void IOSleep(unsigned milliseconds);
+extern int printf(const char *, ...);
 extern int snprintf(char *, unsigned long, const char *, ...);
 extern int strncmp(const char *, const char *, unsigned long);
 extern unsigned long strlcpy(char *, const char *, unsigned long);
@@ -160,6 +161,17 @@ static void line(const char *prefix, const char *text) {
   char buffer[768];
   int n = snprintf(buffer, sizeof buffer, "%s[xnu] %s%s\n", last_byte == '\n' ? "" : "\n", prefix, text ? text : "");
   if (n > 0) put(buffer, (unsigned)n < sizeof buffer ? (unsigned)n : (unsigned)sizeof buffer - 1);
+}
+
+// The same line on the kernel console too, for a crash line read from a photograph of the screen: the ring is the only
+// place it was written before (BootFaultProbe's [ws-*] lines already printf there).
+static void line_console(const char *prefix, const char *text) {
+  char buffer[768];
+  int n = snprintf(buffer, sizeof buffer, "%s[xnu] %s%s\n", last_byte == '\n' ? "" : "\n", prefix, text ? text : "");
+  if (n <= 0) return;
+  unsigned len = (unsigned)n < sizeof buffer ? (unsigned)n : (unsigned)sizeof buffer - 1;
+  put(buffer, len);
+  printf("%s", buffer);
 }
 
 // The message buffer's text written since the previous pass (msg_bufx is its next write position); the first pass takes it all.
@@ -1581,9 +1593,9 @@ void boot_progress_exit(int pid, const char *name, int status, unsigned reason_n
   ++user_faults;
   text[0] = 0;
   boot_progress_exit_fault(pid, signal, text, sizeof text);
-  if (text[0]) line("crash: ", text);
+  if (text[0]) line_console("crash: ", text);
   if (signal != 6) return;
   text[0] = 0;
   boot_progress_exit_reason(pid, signal, text, sizeof text);
-  if (text[0]) line("crash reason: ", text);
+  if (text[0]) line_console("crash reason: ", text);
 }
