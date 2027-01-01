@@ -29,9 +29,9 @@
 
 ## 2026-12-31 `pipa` 12-30 拼裝狀態（分支 `merge/pipa-2026-12-31`）
 
-> **已在本機打包 kernel-only `boot.img`（`out/bootimg-m1/boot-macos27-m1.img`，170,348,544 bytes，sha256 `dc828df6…`；內含自編譯的 `SILICIUM_UEFI.fd` `194fba3e…`、清空 `/chosen` 的 `elish.dtb` `2ccaf30b…` 與 PAC 改寫後的 kernel-only `kernel.macho`，無 GPU／觸控／藍牙韌體、無 Data ramdisk）；2027-01-01 首次以 `fastboot boot` RAM-only 在 `elish` 真機開機：自編譯 UEFI 顯示 UniXNU 選單，短按電源鍵後 macOS 27.3 核心在面板上輸出 verbose 文字主控台，跑到 `IOFindBSDRoot` 等待 OS 卷（UUID `84581E99-85BE-4957-AC53-2947E887B3E4`），逾時後寫 NVRAM 失敗（`No _nvramController`）而停在該畫面；沒有 panic，尚無 macOS 根卷與 WindowServer。** 完整來源、已併／延後清單、驗證結果與下一步見 [`docs/MERGE-2026-12-31.md`](docs/MERGE-2026-12-31.md)。
+> **已在本機打包 kernel-only `boot.img`（`out/bootimg-m1/boot-macos27-m1.img`，170,348,544 bytes，sha256 `e341135a…`；內含自編譯的 `SILICIUM_UEFI.fd` `194fba3e…`、清空 `/chosen` 的 `elish.dtb` `2ccaf30b…` 與 PAC 改寫後的 kernel-only `kernel.macho`，無 GPU／觸控／藍牙韌體、無 Data ramdisk）；2027-01-01 首次以 `fastboot boot` RAM-only 在 `elish` 真機開機：自編譯 UEFI 顯示 UniXNU 選單，短按電源鍵後 macOS 27.3 核心在面板上輸出 verbose 文字主控台，跑到 `IOFindBSDRoot` 等待 OS 卷（UUID `84581E99-85BE-4957-AC53-2947E887B3E4`），逾時後寫 NVRAM 失敗（`No _nvramController`）而停在該畫面；沒有 panic，尚無 macOS 根卷與 WindowServer。其後 commit `6c0edce` 修正 `NativeUfs` 註冊（裝置補丁 `18-no-native-ufs-personality.patch` 移除早期 `gIOKernelConfigTables` personality，source-storage glue 在 `IOStorageFamily` 載入後直接建立並啟動 `NativeUfs`），M1 參數補上 `native-ufs-root=1`、`native-ufs-root-noverify=1`（共 18 項）；CI run [53082616092](https://github.com/wanyuhao2026/UniXNU-elish-macos/actions/runs/53082616092) 已重建內核，本機已用新內核重打包上述 `boot.img`（`e341135a…`），尚未再次上機。** 完整來源、已併／延後清單、驗證結果與下一步見 [`docs/MERGE-2026-12-31.md`](docs/MERGE-2026-12-31.md)。
 
-- XNU patch series 已併入 pipa 12-30 的 `03`/`07` 更新、新增 `15`/`16`/`17`，保留 elish 專屬 `12`/`13`/`14`（commit `30e9f63`），`check_xnu.py` → **190 / 190 patches applied**。
+- XNU patch series 已併入 pipa 12-30 的 `03`/`07` 更新、新增 `15`/`16`/`17`，保留 elish 專屬 `12`/`13`/`14`（commit `30e9f63`），`check_xnu.py` → **190 / 190 patches applied**；2027-01-01 新增 elish 專屬 `18-no-native-ufs-personality.patch`（移除早期 `NativeUfs` personality），CI run `53082616092` 已套用並編譯成功。
 - `package/BootRamoops.c` 取 pipa 12-30 通用 bring-up 改進（`msg_busy`、SPMI warm reset、halt/panic → fastboot、PON 診斷、`ramoops-quiet` 顯式覆寫 `pipa-perf`），但保留 elish 預設 quiet off 與 telemetry 週期；未引入 elish pinned 驅動不存在的 pipa 計數器符號。
 - 保留 elish 目前較新或客製的 SwPac、Wi-Fi/Airport、LegacyDisplayProbe、BootWatchdogPolicy、GpuProbe、顯示建置流程與 `board.toml`；pipa-only 驅動未引入。其餘 pipa-lyon 改進列於拼裝紀錄的延後清單。
 - 離線驗證：`scripts/check-elish-macos27.py` 全部離線檢查通過（ADT、SW-PAC Tier 1 指令/容器/rootfs、XNU 190/190、`elish-uefi` 4/4）；rootfs 測試已加入 Windows 無 symlink 權限的相容處理，上層 `elish-uefi` 已補齊 `DXE.inc`。完整編譯仍需 `macos-26` CI 或真 Mac；c11 host tests 在無 clang 的 Windows 為 SKIP。
@@ -45,7 +45,7 @@
 - `make-elish-macos-adt.py --ipad-identity --verify` 生成并校验 `iPad7,1` / `xiaomi,elish` 设备树（`13,452` 字节）
 - Tier 1 静态 ARM64e PAC/LRCPC/PSTATE 重写器与 rootfs 管线（15 + 3 项测试）
 - Tier 2/Tier 3 软件 PAC C11 宿主机测试（使用本机 Apple Clang 21 `-std=c11 -O2 -Wall -Wextra -Werror` 编译并运行通过）
-- **完整 `xnu-12377.121.6` 补丁实测应用：`190 / 190` 通过，0 失败**（基于固定提交 `ac9718fb1af618d5ce8678d0dc6e8a58f252216f`；`pipa` 12-30 合併後新增 `15`/`16`/`17` 並更新 `03`/`07`，保留 elish `12`/`13`/`14`）
+- **完整 `xnu-12377.121.6` 补丁实测应用：`190 / 190` 通过，0 失败**（基于固定提交 `ac9718fb1af618d5ce8678d0dc6e8a58f252216f`；`pipa` 12-30 合併後新增 `15`/`16`/`17` 並更新 `03`/`07`，保留 elish `12`/`13`/`14`；2027-01-01 另新增裝置補丁 `18-no-native-ufs-personality.patch`，CI run `53082616092` 已套用成功）
 - `elish` 硬件驱动已归档到 `drivers/ShengUfs/` 与 `package/elish-hw/`（NT36523 触摸、PM8150 按键、KTZ8866 背光、QCA6390 射频、Adreno 650 GMU）
 - 已提供 GitHub Actions `macos-26` Apple Silicon 云端构建工作流 `.github/workflows/macos-build.yml`（可替代本机安装完整 Xcode）
 
@@ -63,7 +63,7 @@
    - 完整功能的 GPU（a650）／触控（NT36523）／QCA6390 Wi-Fi 与蓝牙固件仍来自私有仓库，尚未嵌入
 3. **代码适配待补齐**（继承自 `UniXNU-pipa-macos27` 已知待办）：
    - `build-gop-legacy-display.py` 目前仍是 iPadOS 17.7.11 绑定，需要从 `26C5035r` kernelcache 生成 macOS 27 类绑定
-   - 2027-01-01 首次真机 `fastboot boot` 已验证自编译 UEFI、UniXNU 菜单、ELISHESP payload、DarwinBoot 与 ARMv8.2-A 软件 PAC 的 `arm64e` macOS 27.3 核心可跑到 BSD init／`IOFindBSDRoot`；但 M1 的 16 项参数缺 `native-ufs-root=1` 等完整参数，`NativeUfs` 未在早期 IOKit 配对时注册（日志 `Couldn't alloc class "NativeUfs"`），`NativeRamBlock start=0`，且 userdata 仍是 Android、没有 macOS OS 卷，所以停在等根卷；WindowServer 尚未验证
+   - 2027-01-01 首次真机 `fastboot boot` 已验证自编译 UEFI、UniXNU 菜单、ELISHESP payload、DarwinBoot 与 ARMv8.2-A 软件 PAC 的 `arm64e` macOS 27.3 核心可跑到 BSD init／`IOFindBSDRoot`；当时 M1 的 16 项参数缺 `native-ufs-root=1`，`NativeUfs` 未在早期 IOKit 配对时注册（日志 `Couldn't alloc class "NativeUfs"`），`NativeRamBlock start=0`，且 userdata 仍是 Android、没有 macOS OS 卷，所以停在等根卷。随后 commit `6c0edce` 已修正 `NativeUfs` 注册（补丁 `18` + glue 直接创建/启动 `NativeUfs`、`NativeRamBlock`）并把 M1 参数补到 18 项，新 `boot.img`（`e341135a…`）尚未再次上机；`NativeUfs::start` 现会真实执行 UFS host bring-up，预期因 userdata 仍为 Android 而在 `no valid root manifest in userdata` soft-fail；WindowServer 尚未验证
    - 首次启动日志显示 NVRAM 控制器缺失（`IONVRAMCHRPHandler.cpp:serializeVariables:633 - No _nvramController`），`IOSetRecoveryBoot` 写 `boot-picker-bringup-reason` 失败后停在文字画面；后续需补 NVRAM 控制器或跳过该写入
 4. **ChatGPT 旧版私有附件**（可选）：
    - 会话里的 `elish-adt-v0.1.zip` ~ `elish-xnu-lab-v0.8.zip` 位于你的私人 ChatGPT Library，本机无法直接拉取；若需要合并其中内容，下载后放到本工作区即可。
