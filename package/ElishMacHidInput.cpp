@@ -2,10 +2,10 @@
 // macOS 27.3 (26C5035r) IOHIDFamily::IOHIDDevice bridge for Xiaomi Pad 5 Pro (elish)
 // Novatek NT36523 touchscreen (TouchState.cpp) + PM8150 SPMI buttons (Buttons.c).
 //
-// Modeled directly on the macOS 27.3-verified PipaMacHidInput layout:
+// Descriptor (keyboard collection first, as in pipa/Sheng, so the injected SPI IOHIDEventDriver personality matches):
 //   Report ID 1: Standard Boot Keyboard (8 B)
 //   Report ID 2: Consumer Control (1 B: bit 0 Menu, bit 1 Power, bit 2 Vol+, bit 3 Vol-)
-//   Report ID 3: Absolute Mouse / Pointer (5 B: buttons 1..3, Abs X 0..32767, Abs Y 0..32767)
+//   Report ID 3: Ten-finger Touch Screen (61 B payload, 62 with report ID: ten 6-byte fingers + contact count)
 //
 // Accessibility / on-screen keyboard:
 //   - Pressing Volume Up + Volume Down together sends Option-Command-F5 (Accessibility Shortcuts),
@@ -22,8 +22,11 @@
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSIterator.h>
+#include <libkern/c++/OSKext.h>
 #include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSSymbol.h>
 #include <libkern/c++/OSString.h>
+#include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
@@ -43,105 +46,58 @@ int printf(const char *, ...);
 
 namespace {
 
-constexpr uint32_t kTouchRawMaxX = 30480u;
-constexpr uint32_t kTouchRawMaxY = 20320u;
+constexpr int kTouchRawWidth = 1600;
+constexpr int kTouchRawHeight = 2560;
 constexpr uint16_t kHidMaxCoord = 32767u;
 constexpr uint32_t kChordWindowMs = 150u;
 constexpr uint32_t kBtnVolUp = 1u << 2;
 constexpr uint32_t kBtnVolDown = 1u << 3;
 constexpr uint32_t kBtnVolBoth = kBtnVolUp | kBtnVolDown;
+constexpr unsigned kTouchFingers = 10;
 
-// Proven macOS 27.3 (26C5035r) combined HID report descriptor (from PipaMacHidInput.cpp):
-//   Report 1: Standard Boot Keyboard (8 bytes)
-//   Report 2: Consumer Control (1 byte: Menu/Home, Power, Volume Up, Volume Down)
-//   Report 3: Absolute Mouse / Pointer (5 bytes: Buttons 1..3 + pad, Abs X 0..32767, Abs Y 0..32767)
+// Ten-finger Touch Screen collection from ShengHidInput NativeHidInput.cpp: per finger Tip Switch (bit 0),
+// Touch Valid (bit 1, kept set down and lifting so IOHIDEventDriver does not turn it into a palm), Contact
+// Identifier, X and Y (0..32767); then the report's entry count.
+#define ELISH_FINGER_DESC \
+    0x09, 0x22, 0xa1, 0x02, \
+    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, \
+    0x09, 0x47, 0x81, 0x02, 0x75, 0x06, 0x95, 0x01, 0x81, 0x03, \
+    0x09, 0x51, 0x75, 0x08, 0x95, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x81, 0x02, \
+    0x05, 0x01, 0x09, 0x30, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, \
+    0x09, 0x31, 0x81, 0x02, 0x05, 0x0d, 0xc0
+
 static const uint8_t kMacHidReportDescriptor[] = {
-    // Report 1: Keyboard
-    0x05, 0x01,       // Usage Page (Generic Desktop)
-    0x09, 0x06,       // Usage (Keyboard)
-    0xA1, 0x01,       // Collection (Application)
-    0x85, 0x01,       //   Report ID (1)
-    0x05, 0x07,       //   Usage Page (Keyboard/Keypad)
-    0x19, 0xE0,       //   Usage Minimum (Left Control)
-    0x29, 0xE7,       //   Usage Maximum (Right GUI)
-    0x15, 0x00,       //   Logical Minimum (0)
-    0x25, 0x01,       //   Logical Maximum (1)
-    0x75, 0x01,       //   Report Size (1)
-    0x95, 0x08,       //   Report Count (8)
-    0x81, 0x02,       //   Input (Data, Var, Abs)
-    0x75, 0x08,       //   Report Size (8)
-    0x95, 0x01,       //   Report Count (1)
-    0x81, 0x03,       //   Input (Const, Var, Abs)
-    0x19, 0x00,       //   Usage Minimum (0)
-    0x29, 0x65,       //   Usage Maximum (101)
-    0x15, 0x00,       //   Logical Minimum (0)
-    0x25, 0x65,       //   Logical Maximum (101)
-    0x75, 0x08,       //   Report Size (8)
-    0x95, 0x06,       //   Report Count (6)
-    0x81, 0x00,       //   Input (Data, Array)
-    0xC0,             // End Collection
-
-    // Report 2: Consumer Control (hardware buttons)
-    0x05, 0x0C,       // Usage Page (Consumer)
-    0x09, 0x01,       // Usage (Consumer Control)
-    0xA1, 0x01,       // Collection (Application)
-    0x85, 0x02,       //   Report ID (2)
-    0x09, 0x40,       //   Usage (Menu)              - bit 0
-    0x09, 0x30,       //   Usage (Power)             - bit 1
-    0x09, 0xE9,       //   Usage (Volume Increment)  - bit 2
-    0x09, 0xEA,       //   Usage (Volume Decrement)  - bit 3
-    0x15, 0x00,       //   Logical Minimum (0)
-    0x25, 0x01,       //   Logical Maximum (1)
-    0x75, 0x01,       //   Report Size (1)
-    0x95, 0x04,       //   Report Count (4)
-    0x81, 0x02,       //   Input (Data, Var, Abs)
-    0x75, 0x04,       //   Report Size (4)
-    0x95, 0x01,       //   Report Count (1)
-    0x81, 0x03,       //   Input (Const, Var, Abs)
-    0xC0,             // End Collection
-
-    // Report 3: Absolute Mouse / Pointer
-    0x05, 0x01,       // Usage Page (Generic Desktop)
-    0x09, 0x02,       // Usage (Mouse)
-    0xA1, 0x01,       // Collection (Application)
-    0x09, 0x01,       //   Usage (Pointer)
-    0xA1, 0x00,       //   Collection (Physical)
-    0x85, 0x03,       //     Report ID (3)
-    0x05, 0x09,       //     Usage Page (Button)
-    0x19, 0x01,       //     Usage Minimum (Button 1)
-    0x29, 0x03,       //     Usage Maximum (Button 3)
-    0x15, 0x00,       //     Logical Minimum (0)
-    0x25, 0x01,       //     Logical Maximum (1)
-    0x75, 0x01,       //     Report Size (1)
-    0x95, 0x03,       //     Report Count (3)
-    0x81, 0x02,       //     Input (Data, Var, Abs)
-    0x75, 0x05,       //     Report Size (5)
-    0x95, 0x01,       //     Report Count (1)
-    0x81, 0x03,       //     Input (Const, Var, Abs)
-    0x05, 0x01,       //     Usage Page (Generic Desktop)
-    0x09, 0x30,       //     Usage (X)
-    0x09, 0x31,       //     Usage (Y)
-    0x15, 0x00,       //     Logical Minimum (0)
-    0x26, 0xFF, 0x7F, //     Logical Maximum (32767)
-    0x35, 0x00,       //     Physical Minimum (0)
-    0x46, 0xFF, 0x7F, //     Physical Maximum (32767)
-    0x75, 0x10,       //     Report Size (16)
-    0x95, 0x02,       //     Report Count (2)
-    0x81, 0x02,       //     Input (Data, Var, Abs)
-    0xC0,             //   End Collection (Physical)
-    0xC0,             // End Collection (Application)
+    // Keyboard collection with Report 1 (boot keyboard) and Report 2 (Consumer buttons).
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01,
+    0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+    0x75, 0x08, 0x95, 0x01, 0x81, 0x03,
+    0x19, 0x00, 0x29, 0x65, 0x15, 0x00, 0x25, 0x65,
+    0x75, 0x08, 0x95, 0x06, 0x81, 0x00,
+    0x85, 0x02, 0x05, 0x0c, 0x09, 0x40, 0x09, 0x30, 0x09, 0xe9, 0x09, 0xea,
+    0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x04, 0x81, 0x02,
+    0x75, 0x04, 0x95, 0x01, 0x81, 0x03,
+    0xc0,
+    // Report 3: Touch Screen application collection with ten fingers and Contact Count.
+    0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01, 0x85, 0x03,
+    ELISH_FINGER_DESC, ELISH_FINGER_DESC, ELISH_FINGER_DESC, ELISH_FINGER_DESC, ELISH_FINGER_DESC,
+    ELISH_FINGER_DESC, ELISH_FINGER_DESC, ELISH_FINGER_DESC, ELISH_FINGER_DESC, ELISH_FINGER_DESC,
+    0x09, 0x54, 0x75, 0x08, 0x95, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x81, 0x02,
+    0xc0,
 };
+#undef ELISH_FINGER_DESC
 
-static inline uint16_t scaleCoord(int value, uint32_t maxVal) {
-    if (value <= 0) return 0u;
-    uint32_t u = static_cast<uint32_t>(value);
-    if (u >= maxVal) return kHidMaxCoord;
-    return static_cast<uint16_t>((static_cast<uint64_t>(u) * kHidMaxCoord) / maxVal);
+// TouchState.cpp publishes the panel's native 1600x2560 firmware units (YifePlayte ElishTouchFrame.h).
+static unsigned transformCoordinate(int value, int maximum) {
+    if (value < 0) value = 0;
+    if (value >= maximum) value = maximum - 1;
+    return static_cast<unsigned>((static_cast<long long>(value) * 32767LL) / (maximum - 1));
 }
 
-static inline void mapCoords(uint32_t rot, int rawX, int rawY, uint16_t &outX, uint16_t &outY) {
-    uint16_t sx = scaleCoord(rawX, kTouchRawMaxX);
-    uint16_t sy = scaleCoord(rawY, kTouchRawMaxY);
+static void mapCoords(uint32_t rot, int rawX, int rawY, uint16_t &outX, uint16_t &outY) {
+    const uint16_t sx = static_cast<uint16_t>(transformCoordinate(rawX, kTouchRawWidth));
+    const uint16_t sy = static_cast<uint16_t>(transformCoordinate(rawY, kTouchRawHeight));
     switch (rot & 3u) {
     case 1u:  // 90 deg CW
         outX = static_cast<uint16_t>(kHidMaxCoord - sy);
@@ -162,21 +118,46 @@ static inline void mapCoords(uint32_t rot, int rawX, int rawY, uint16_t &outX, u
     }
 }
 
-static IORegistryEntry *findChildClass(IORegistryEntry *parent, const char *clsName, unsigned depth) {
+// Diagnostics exported through the panic snapshot (TouchProbe.cpp elish_hid_snapshot).
+volatile unsigned gHidStage;
+volatile int gHidFamilyStatus = -1, gHidDriverLoadStatus = -1, gHidPostModStatus = -1;
+volatile unsigned gHidResource = 0, gHidFromHidRes = 0, gHidAttachResult = 0, gHidStartResult = 0;
+volatile unsigned gHidClassSize = 0;
+volatile unsigned gHidMatchPolls = 0, gHidMatched = 0, gHidPublished = 0;
+char gHidDriverClass[24];
+volatile unsigned gHidTouchNotify = 0, gHidTouchSend = 0, gHidTouchReports = 0, gHidTouchLifts = 0;
+volatile unsigned gHidTouchErrors = 0;
+volatile int gHidLastResult = -1;
+
+// Leave the device's matching usages alone. After the keyboard personality binds, classify its IOHIDInterface
+// and event service as direct touch (backboardd's digitizer filter looks at the service's primary usage).
+static bool publishDigitizerProperties(IORegistryEntry *entry) {
+    return entry->setProperty("Built-In", kOSBooleanTrue) &&
+           entry->setProperty("DisplayIntegrated", kOSBooleanTrue) &&
+           entry->setProperty("PrimaryUsagePage", 0x0dULL, 32) &&
+           entry->setProperty("PrimaryUsage", 4ULL, 32);
+}
+
+// The registered IOHIDEventDriver below this device, retained (depth covers IOHIDDevice -> IOHIDInterface -> driver).
+static IOService *copyEventDriver(IORegistryEntry *parent, unsigned depth) {
     if (!parent || !depth) return nullptr;
-    OSIterator *it = parent->getChildIterator(gIOServicePlane);
-    if (!it) return nullptr;
-    IORegistryEntry *found = nullptr;
-    while (OSObject *child = it->getNextObject()) {
-        IORegistryEntry *entry = OSDynamicCast(IORegistryEntry, child);
-        if (!entry) continue;
-        if (entry->metaCast(clsName)) {
-            found = entry;
-            break;
+    OSIterator *children = parent->getChildIterator(gIOServicePlane);
+    if (!children) return nullptr;
+    IOService *found = nullptr;
+    while (OSObject *object = children->getNextObject()) {
+        IOService *child = OSDynamicCast(IOService, object);
+        if (!child || child->isInactive()) continue;
+        if (child->metaCast("IOHIDEventDriver")) {
+            if (child->getState() & kIOServiceRegisteredState) {
+                child->retain();
+                found = child;
+                break;
+            }
+            continue;
         }
-        if ((found = findChildClass(entry, clsName, depth - 1))) break;
+        if ((found = copyEventDriver(child, depth - 1))) break;
     }
-    OSSafeReleaseNULL(it);
+    OSSafeReleaseNULL(children);
     return found;
 }
 
@@ -190,15 +171,13 @@ class ElishMacHidInput : public IOHIDDevice {
     IOTimerEventSource *fVolHoldTimer = nullptr;
     IOTimerEventSource *fVolChordTimer = nullptr;
     IOTimerEventSource *fA11yTimer = nullptr;
-
-    unsigned fMatchTries = 0;
-    bool fEventDriverLogged = false;
+    IOService *fEventDriver = nullptr;
 
     uint32_t fLastSeq = 0;
     uint32_t fTouchDispatches = 0;
-    uint16_t fLastX = 0;
-    uint16_t fLastY = 0;
-    bool fWasDown = false;
+    int fPrevIds[kTouchFingers];
+    int fPrevX[kTouchFingers];
+    int fPrevY[kTouchFingers];
 
     bool fVolChordDown = false;
     bool fVolChordPressed = false;
@@ -218,8 +197,8 @@ class ElishMacHidInput : public IOHIDDevice {
     static void touchNotify(void *context);
     static void buttonsNotify(void *context, uint32_t mask);
 
+    bool match();
     IOReturn sendKeyboardReport(uint8_t modifiers, uint8_t key);
-    IOReturn sendPointerReport(uint8_t buttons, uint16_t x, uint16_t y);
     IOReturn sendButtonsReport(uint32_t bits);
     void sendA11yChord();
     void touchSend();
@@ -277,21 +256,6 @@ IOReturn ElishMacHidInput::sendKeyboardReport(uint8_t modifiers, uint8_t key) {
     return result;
 }
 
-IOReturn ElishMacHidInput::sendPointerReport(uint8_t buttons, uint16_t x, uint16_t y) {
-    uint8_t report[6] = {
-        3u,
-        buttons,
-        static_cast<uint8_t>(x & 0xFFu),
-        static_cast<uint8_t>((x >> 8) & 0xFFu),
-        static_cast<uint8_t>(y & 0xFFu),
-        static_cast<uint8_t>((y >> 8) & 0xFFu),
-    };
-    IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::withBytes(report, sizeof(report), kIODirectionNone);
-    IOReturn result = buffer ? handleReport(buffer, kIOHIDReportTypeInput, 0) : kIOReturnNoMemory;
-    OSSafeReleaseNULL(buffer);
-    return result;
-}
-
 IOReturn ElishMacHidInput::sendButtonsReport(uint32_t bits) {
     uint8_t report[2] = { 2u, static_cast<uint8_t>(bits & 0x0Eu) };
     IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::withBytes(report, sizeof(report), kIODirectionNone);
@@ -324,53 +288,134 @@ void ElishMacHidInput::volChordTick(OSObject *owner, IOTimerEventSource *timer) 
     }
 }
 
+bool ElishMacHidInput::match() {
+    if (isInactive()) return false;
+    if (fEventDriver) {
+        if (!fEventDriver->isInactive()) return true;
+        OSSafeReleaseNULL(fEventDriver);
+        gHidMatched = 0;
+        gHidPublished = 0;
+    }
+    gHidMatchPolls = gHidMatchPolls + 1;
+    IOService *driver = copyEventDriver(this, 4);
+    if (!driver) return false;
+    IORegistryEntry *interface = driver->copyParentEntry(gIOServicePlane);
+    const bool classified = interface && interface->metaCast("IOHIDInterface") &&
+        publishDigitizerProperties(interface) && publishDigitizerProperties(driver);
+    OSSafeReleaseNULL(interface);
+    if (!classified) {
+        OSSafeReleaseNULL(driver);
+        return false;
+    }
+    fEventDriver = driver;
+    gHidMatched = 1;
+    gHidPublished = 1;
+    snprintf(gHidDriverClass, sizeof gHidDriverClass, "%s", driver->getMetaClass()->getClassName());
+    printf("ELISH HID: matched %s after %u polls\n",
+           gHidDriverClass, static_cast<unsigned>(gHidMatchPolls));
+    return true;
+}
+
+void ElishMacHidInput::matchTick(OSObject *owner, IOTimerEventSource *timer) {
+    auto *self = OSDynamicCast(ElishMacHidInput, owner);
+    if (!self) return;
+    if (!self->match()) timer->setTimeoutMS(250);
+}
+
 void ElishMacHidInput::touchSend() {
-    uint32_t before = native_touch_seq;
+    if (!match()) return;
+    const uint32_t before = native_touch_seq;
     if ((before & 1u) || before == fLastSeq) return;
     __asm__ volatile("dmb ish" ::: "memory");
     unsigned count = native_touch_count;
-    int rawX = count ? native_touch_xs[0] : 0;
-    int rawY = count ? native_touch_ys[0] : 0;
+    if (count > kTouchFingers) count = kTouchFingers;
+    int ids[kTouchFingers] = {}, xs[kTouchFingers] = {}, ys[kTouchFingers] = {};
+    for (unsigned i = 0; i < count; ++i) {
+        ids[i] = native_touch_ids[i];
+        xs[i] = native_touch_xs[i];
+        ys[i] = native_touch_ys[i];
+    }
     __asm__ volatile("dmb ish" ::: "memory");
-    if (native_touch_seq != before) return;
+    if (native_touch_seq != before) return;      // torn read: retry on the next frame
     fLastSeq = before;
 
-    IOReturn result = kIOReturnSuccess;
-    bool sent = false;
-    uint16_t outX = fLastX, outY = fLastY;
-    uint8_t outBtn = 0;
-
-    if (count > 0) {
-        mapCoords(fRotation, rawX, rawY, outX, outY);
-        if (!fWasDown) {
-            // Move pointer to landed position before asserting button 1 so macOS clicks there.
-            result = sendPointerReport(0u, outX, outY);
-            if (result == kIOReturnSuccess) {
-                result = sendPointerReport(1u, outX, outY);
-            }
-            fWasDown = true;
-        } else {
-            result = sendPointerReport(1u, outX, outY);
-        }
-        outBtn = 1u;
-        fLastX = outX;
-        fLastY = outY;
-        sent = true;
-    } else if (fWasDown) {
-        result = sendPointerReport(0u, fLastX, fLastY);
-        fWasDown = false;
-        sent = true;
+    uint8_t report[1 + kTouchFingers * 6 + 1] = {};
+    report[0] = 3u;
+    unsigned slot = 0;
+    int nextIds[kTouchFingers] = {}, nextX[kTouchFingers] = {}, nextY[kTouchFingers] = {};
+    for (unsigned i = 0; i < count && slot < kTouchFingers; ++i, ++slot) {
+        uint16_t x = 0, y = 0;
+        mapCoords(fRotation, xs[i], ys[i], x, y);
+        const unsigned id = static_cast<unsigned>(ids[i]) & 0xffu;
+        uint8_t *finger = report + 1 + slot * 6;
+        finger[0] = 3u;                           // tip down, Touch Valid
+        finger[1] = static_cast<uint8_t>(id);
+        finger[2] = static_cast<uint8_t>(x & 0xffu);
+        finger[3] = static_cast<uint8_t>((x >> 8) & 0xffu);
+        finger[4] = static_cast<uint8_t>(y & 0xffu);
+        finger[5] = static_cast<uint8_t>((y >> 8) & 0xffu);
+        nextIds[slot] = static_cast<int>(id);
+        nextX[slot] = static_cast<int>(x);
+        nextY[slot] = static_cast<int>(y);
     }
+    const unsigned downCount = slot;
+    // Identifiers that were down and are gone: tip up at the last known position, matched by identifier rather
+    // than by slot because the producer packs its fingers when one lifts.
+    for (unsigned j = 0; j < kTouchFingers; ++j) {
+        const int id = fPrevIds[j];
+        if (id < 0) continue;
+        bool kept = false;
+        for (unsigned i = 0; i < downCount && !kept; ++i)
+            kept = static_cast<unsigned>(nextIds[i]) == (static_cast<unsigned>(id) & 0xffu);
+        if (kept || slot >= kTouchFingers) continue;
+        uint8_t *finger = report + 1 + slot * 6;
+        finger[0] = 2u;                           // tip up, Touch Valid kept
+        finger[1] = static_cast<uint8_t>(id & 0xff);
+        finger[2] = static_cast<uint8_t>(fPrevX[j] & 0xff);
+        finger[3] = static_cast<uint8_t>((fPrevX[j] >> 8) & 0xff);
+        finger[4] = static_cast<uint8_t>(fPrevY[j] & 0xff);
+        finger[5] = static_cast<uint8_t>((fPrevY[j] >> 8) & 0xff);
+        ++slot;
+        gHidTouchLifts = gHidTouchLifts + 1;
+    }
+    if (!slot) return;
+    report[1 + kTouchFingers * 6] = static_cast<uint8_t>(slot);
 
-    if (sent) {
-        uint32_t n = ++fTouchDispatches;
-        if (result == kIOReturnSuccess) {
-            native_touch_hid_reports = native_touch_hid_reports + 1;
+    gHidTouchSend = gHidTouchSend + 1;
+    IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::withBytes(report, sizeof(report), kIODirectionNone);
+    const IOReturn result = buffer ? handleReport(buffer, kIOHIDReportTypeInput, 0) : kIOReturnNoMemory;
+    OSSafeReleaseNULL(buffer);
+    gHidLastResult = static_cast<int>(result);
+    if (result == kIOReturnSuccess) {
+        for (unsigned j = 0; j < kTouchFingers; ++j) {
+            if (j < downCount) {
+                fPrevIds[j] = nextIds[j]; fPrevX[j] = nextX[j]; fPrevY[j] = nextY[j];
+            } else {
+                fPrevIds[j] = -1;
+            }
         }
-        if (n == 1 || (n % 1000) == 0 || result != kIOReturnSuccess) {
-            printf("ELISH HID: touch#%u btn=%u x=%u y=%u rc=0x%x\n",
-                   n, outBtn, outX, outY, static_cast<unsigned>(result));
+        gHidTouchReports = gHidTouchReports + 1;
+        native_touch_hid_reports = native_touch_hid_reports + 1;
+    } else {
+        gHidTouchErrors = gHidTouchErrors + 1;
+        // An error may follow partial delivery. Retain every potentially down contact so the next frame lifts it.
+        for (unsigned i = 0; i < downCount; ++i) {
+            bool known = false;
+            for (unsigned j = 0; j < kTouchFingers && !known; ++j) known = fPrevIds[j] == nextIds[i];
+            if (known) continue;
+            for (unsigned j = 0; j < kTouchFingers; ++j) {
+                if (fPrevIds[j] < 0) {
+                    fPrevIds[j] = nextIds[i]; fPrevX[j] = nextX[i]; fPrevY[j] = nextY[i];
+                    break;
+                }
+            }
         }
+    }
+    const uint32_t n = ++fTouchDispatches;
+    if (n == 1u || (n % 1000u) == 0u || result != kIOReturnSuccess) {
+        printf("ELISH HID: touch#%u down=%u entries=%u xy=%d,%d rc=0x%x\n",
+               static_cast<unsigned>(n), static_cast<unsigned>(downCount), static_cast<unsigned>(slot),
+               downCount ? nextX[0] : -1, downCount ? nextY[0] : -1, static_cast<unsigned>(result));
     }
 }
 
@@ -445,6 +490,7 @@ IOReturn ElishMacHidInput::buttonsAction(OSObject *owner, void *mask, void *, vo
 }
 
 void ElishMacHidInput::touchNotify(void *context) {
+    gHidTouchNotify = gHidTouchNotify + 1;
     auto *self = static_cast<ElishMacHidInput *>(context);
     if (self && self->fInputLoop) {
         self->fInputLoop->runAction(&ElishMacHidInput::touchAction, self);
@@ -459,34 +505,10 @@ void ElishMacHidInput::buttonsNotify(void *context, uint32_t mask) {
     }
 }
 
-void ElishMacHidInput::matchTick(OSObject *owner, IOTimerEventSource *timer) {
-    auto *self = OSDynamicCast(ElishMacHidInput, owner);
-    if (!self || self->fEventDriverLogged) return;
-    if (IORegistryEntry *drv = findChildClass(self, "IOHIDEventService", 4)) {
-        OSObject *pageObj = drv->copyProperty("PrimaryUsagePage");
-        OSObject *usageObj = drv->copyProperty("PrimaryUsage");
-        const auto *page = OSDynamicCast(OSNumber, pageObj);
-        const auto *usage = OSDynamicCast(OSNumber, usageObj);
-        printf("ELISH HID: matched %s after %u ms (page=0x%x usage=0x%x)\n",
-               drv->getMetaClass()->getClassName(),
-               self->fMatchTries * 500u,
-               page ? page->unsigned32BitValue() : 0u,
-               usage ? usage->unsigned32BitValue() : 0u);
-        OSSafeReleaseNULL(pageObj);
-        OSSafeReleaseNULL(usageObj);
-        self->fEventDriverLogged = true;
-        return;
-    }
-    if (++self->fMatchTries < 60) {
-        timer->setTimeoutMS(500);
-    } else {
-        printf("ELISH HID: no IOHIDEventService matched after 30000 ms\n");
-    }
-}
-
 bool ElishMacHidInput::start(IOService *provider) {
     fInputLoop = IOWorkLoop::workLoop();
     if (!fInputLoop) return false;
+    for (unsigned i = 0; i < kTouchFingers; ++i) { fPrevIds[i] = -1; fPrevX[i] = 0; fPrevY[i] = 0; }
     unsigned rot = 0;
     if (PE_parse_boot_argn("elish-touch-rot", &rot, sizeof(rot))) {
         fRotation = rot & 3u;
@@ -494,15 +516,20 @@ bool ElishMacHidInput::start(IOService *provider) {
     if (!setProperty("HIDDefaultBehavior", kOSBooleanTrue)) return false;
     setProperty("Built-In", kOSBooleanTrue);
     setProperty("DisplayIntegrated", kOSBooleanTrue);
-    if (!IOHIDDevice::start(provider)) return false;
-    registerService();
+    setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
+    setProperty("AbsoluteAxisBoundsRemovalPercentage", static_cast<unsigned long long>(0), 32);
 
     fMatchTimer = IOTimerEventSource::timerEventSource(this, &ElishMacHidInput::matchTick);
-    if (fMatchTimer && fInputLoop->addEventSource(fMatchTimer) == kIOReturnSuccess) {
-        fMatchTimer->setTimeoutMS(200);
-    } else {
+    if (!fMatchTimer || fInputLoop->addEventSource(fMatchTimer) != kIOReturnSuccess) {
         OSSafeReleaseNULL(fMatchTimer);
+        return false;
     }
+    if (!IOHIDDevice::start(provider)) {
+        fInputLoop->removeEventSource(fMatchTimer);
+        OSSafeReleaseNULL(fMatchTimer);
+        return false;
+    }
+    fMatchTimer->setTimeoutMS(1);
 
     fVolHoldTimer = IOTimerEventSource::timerEventSource(this, &ElishMacHidInput::volHoldTick);
     if (fVolHoldTimer && fInputLoop->addEventSource(fVolHoldTimer) != kIOReturnSuccess) {
@@ -529,13 +556,15 @@ bool ElishMacHidInput::start(IOService *provider) {
 
     native_touch_set_sink(&ElishMacHidInput::touchNotify, this);
     native_buttons_set_sink(&ElishMacHidInput::buttonsNotify, this);
-    printf("ELISH HID: started (rot=%u, HIDDefaultBehavior=true, vol-chord=Opt+Cmd+F5)\n", fRotation);
+    printf("ELISH HID: started (rot=%u, touch=10-finger, vol-chord=Opt+Cmd+F5)\n", fRotation);
     return true;
 }
 
 void ElishMacHidInput::stop(IOService *provider) {
     native_touch_set_sink(nullptr, nullptr);
     native_buttons_set_sink(nullptr, nullptr);
+    gHidMatched = 0;
+    gHidPublished = 0;
     if (fMatchTimer) {
         fMatchTimer->cancelTimeout();
         if (fInputLoop) fInputLoop->removeEventSource(fMatchTimer);
@@ -560,6 +589,7 @@ void ElishMacHidInput::stop(IOService *provider) {
 }
 
 void ElishMacHidInput::free() {
+    OSSafeReleaseNULL(fEventDriver);
     OSSafeReleaseNULL(fInputLoop);
     IOHIDDevice::free();
 }
@@ -570,10 +600,29 @@ static ElishMacHidInput *gHidDevice = nullptr;
 extern "C" void elish_touch_hid_probe(void) {
     if (gHidStarted) return;
     gHidStarted = true;
+    gHidStage = 1;
 
     const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+    gHidFamilyStatus = static_cast<int>(loaded);
     printf("ELISH HID: IOHIDFamily=%d\n", static_cast<int>(loaded));
     if (loaded != kOSReturnSuccess && loaded != kOSKextReturnStartStopError) return;
+    gHidStage = 2;
+
+    const auto driverLoad = OSKext::loadKextWithIdentifier(
+        "com.apple.iokit.IOHIDEventDriver", true, false,
+        kOSKextExcludeNone, kOSKextExcludeNone, nullptr);
+    gHidDriverLoadStatus = static_cast<int>(driverLoad);
+    printf("ELISH HID: IOHIDEventDriver=%d\n", static_cast<int>(driverLoad));
+
+    const OSSymbol *className = OSSymbol::withCString("IOHIDDevice");
+    const OSMetaClass *deviceMeta = className ? OSMetaClass::getMetaClassWithName(className) : nullptr;
+    gHidClassSize = deviceMeta ? deviceMeta->getClassSize() : 0;
+    OSSafeReleaseNULL(className);
+    if (gHidClassSize != sizeof(IOHIDDevice)) {
+        printf("ELISH HID: IOHIDDevice class size %u != %u\n",
+               static_cast<unsigned>(gHidClassSize), static_cast<unsigned>(sizeof(IOHIDDevice)));
+        return;
+    }
 
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!handle) {
@@ -582,10 +631,12 @@ extern "C" void elish_touch_hid_probe(void) {
     }
     elish_mac_hid_static_init();
     const OSReturn meta = OSMetaClass::postModLoad(handle);
+    gHidPostModStatus = static_cast<int>(meta);
     if (meta != kOSReturnSuccess) {
         printf("ELISH HID: postModLoad failed=%d\n", static_cast<int>(meta));
         return;
     }
+    gHidStage = 3;
 
     OSDictionary *match = IOService::serviceMatching("IOHIDResource");
     IOService *res = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
@@ -595,12 +646,15 @@ extern "C" void elish_touch_hid_probe(void) {
         if (res) res->retain();
     }
     OSSafeReleaseNULL(match);
+    gHidResource = res ? 1u : 0u;
+    gHidFromHidRes = fromHidRes ? 1u : 0u;
     if (!res) {
         printf("ELISH HID: no IOHIDResource/IOResources\n");
         return;
     }
     printf("ELISH HID: provider=%s (IOHIDResource=%u)\n",
            res->getMetaClass()->getClassName(), fromHidRes ? 1u : 0u);
+    gHidStage = 4;
 
     ElishMacHidInput *dev = new ElishMacHidInput;
     if (!dev || !dev->init() || !dev->attach(res)) {
@@ -609,6 +663,8 @@ extern "C" void elish_touch_hid_probe(void) {
         res->release();
         return;
     }
+    gHidAttachResult = 1;
+    gHidStage = 5;
     if (!dev->start(res)) {
         printf("ELISH HID: start failed\n");
         dev->detach(res);
@@ -616,8 +672,27 @@ extern "C" void elish_touch_hid_probe(void) {
         res->release();
         return;
     }
+    gHidStartResult = 1;
+    gHidStage = 6;
     gHidDevice = dev;
     res->release();
+}
+
+extern "C" void elish_hid_snapshot(char *out, unsigned size) {
+    if (!out || !size) return;
+    snprintf(out, size,
+        "ELISH HID st=%u fam=%d drv=%d post=%d res=%u/%u att=%u s=%u sz=%u\n"
+        "match=%u polls=%u pub=%u cls=%.15s\n"
+        "touch n=%u s=%u rep=%u lift=%u err=%u rc=%d",
+        static_cast<unsigned>(gHidStage), static_cast<int>(gHidFamilyStatus), static_cast<int>(gHidDriverLoadStatus),
+        static_cast<int>(gHidPostModStatus), static_cast<unsigned>(gHidResource), static_cast<unsigned>(gHidFromHidRes),
+        static_cast<unsigned>(gHidAttachResult), static_cast<unsigned>(gHidStartResult),
+        static_cast<unsigned>(gHidClassSize),
+        static_cast<unsigned>(gHidMatched), static_cast<unsigned>(gHidMatchPolls), static_cast<unsigned>(gHidPublished),
+        gHidDriverClass[0] ? gHidDriverClass : "-",
+        static_cast<unsigned>(gHidTouchNotify), static_cast<unsigned>(gHidTouchSend),
+        static_cast<unsigned>(gHidTouchReports), static_cast<unsigned>(gHidTouchLifts),
+        static_cast<unsigned>(gHidTouchErrors), static_cast<int>(gHidLastResult));
 }
 
 extern "C" void elish_hid_buttons_observed(unsigned mask, int result) {

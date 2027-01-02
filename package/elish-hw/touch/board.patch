@@ -1,5 +1,5 @@
 diff --git a/Buttons.c b/Buttons.c
-index 17cd31f..6a8c61e 100644
+index 17cd31f..cdf2aaf 100644
 --- a/Buttons.c
 +++ b/Buttons.c
 @@ -8,9 +8,9 @@
@@ -39,7 +39,7 @@ index 17cd31f..6a8c61e 100644
      if (version < 0x50000000u || version >= 0x70000000u || !apids || apids > SPMI_MAX_APIDS) {native_buttons_error = -2; return;}
      volatile uint32_t *pon = observer_for(core, apids, BTN_PON_PPID), *gpio = observer_for(core, apids, BTN_GPIO6_PPID);
      if (!pon || !gpio) {native_buttons_error = pon ? -4 : -3; return;}
-@@ -84,29 +98,23 @@ static void buttons_thread(void *parameter, int wait_result) {
+@@ -84,30 +98,24 @@ static void buttons_thread(void *parameter, int wait_result) {
               "start rc%d gpio6 type%02x/%02x mode%02x pull%02x en%02x sts%02x pon sts%02x", rc, type, subtype, mode, pull, enable,
               gpio_sts, pon_sts);
      native_buttons_changes = 1;
@@ -81,6 +81,7 @@ index 17cd31f..6a8c61e 100644
 +        }
          if (!buttons_debounce_step(&d, buttons_mask(pon_sts, gpio_sts), 2)) continue;
          native_buttons_mask = d.stable;
+         void (*callback)(void *, uint32_t) = __atomic_load_n(&sink, __ATOMIC_ACQUIRE);
 @@ -116,13 +124,13 @@ static void buttons_thread(void *parameter, int wait_result) {
                   (d.stable & BTN_POWER) ? "power " : "", (d.stable & BTN_VOLUME_UP) ? "volume-up " : "",
                   (d.stable & BTN_VOLUME_DOWN) ? "volume-down " : "", d.stable, callback ? "" : " no sink", pon_sts, gpio_sts, errors);
@@ -98,10 +99,13 @@ index 17cd31f..6a8c61e 100644
      void *thread = 0;
      if (kernel_thread_start(buttons_thread, 0, &thread) == 0) thread_deallocate(thread);
 diff --git a/HidInputProbe.cpp b/HidInputProbe.cpp
-index da37a3c..50196d4 100644
+index da37a3c..1c847ad 100644
 --- a/HidInputProbe.cpp
 +++ b/HidInputProbe.cpp
-@@ -9,6 +9,8 @@
+@@ -6,9 +6,11 @@
+ #include <libkern/c++/OSMetaClass.h>
+ #include <libkern/c++/OSSymbol.h>
+ #include <libkern/c++/OSIterator.h>
 +#include <libkern/c++/OSNumber.h>
  #include <libkern/c++/OSKext.h>
  #include <pexpert/pexpert.h>
@@ -110,7 +114,10 @@ index da37a3c..50196d4 100644
  extern kmod_info_t g_kernel_kmod_info;
  extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
  extern "C" IOService *native_hid_input_allocate(void);
-@@ -110,5 +112,20 @@
+@@ -106,7 +108,22 @@ static void appendProperty(IORegistryEntry *driver,const char *key,const char *l
+     } else if(used<sizeof(native_hid_input_props)-6) {memcpy(native_hid_input_props+used,"none ",5);used+=5;}
+     native_hid_input_props[used]=0;
+ }
 -__attribute__((noinline)) void native_hid_live_checkpoint(IOService *device) {
 +__attribute__((noinline)) void native_hid_live_checkpoint(IOService *device, bool digitizer) {
 +    if (!digitizer) {
@@ -131,7 +138,6 @@ index da37a3c..50196d4 100644
      size_t used=0;native_hid_input_registry[0]=0;describeInput(device,0,used);
      if(IORegistryEntry *driver=findEventDriver(device,4)) {
          size_t props=0;native_hid_input_props[0]=0;
-         // backboardd's digitizer service classification reads Built-In/DisplayIntegrated from the event service it
 @@ -117,6 +134,7 @@ __attribute__((noinline)) void native_hid_live_checkpoint(IOService *device) {
          static IORegistryEntry *publishedFor;
          if(device->getProperty("Built-In") && publishedFor!=driver) {
@@ -140,7 +146,8 @@ index da37a3c..50196d4 100644
              driver->setProperty("Built-In",kOSBooleanTrue);driver->setProperty("DisplayIntegrated",kOSBooleanTrue);
              // backboardd (-[BKHIDDirectTouchEventProcessor processEvent:sender:dispatcher:], decoded from the target) drops a
              // digitizer event unless the sending service has PrimaryUsagePage 0x0D and PrimaryUsage 1, 4 or 0x20
-@@ -142,7 +160,10 @@ void native_hid_input_observed(unsigned event,int result) {
+@@ -141,8 +159,11 @@ __attribute__((noinline)) void native_hid_live_checkpoint(IOService *device) {
+ void native_hid_input_observed(unsigned event,int result) {
      if(event<8){native_hid_input_events[event]=native_hid_input_events[event]+1;native_hid_input_results[event]=result;}
  }
 +void elish_hid_buttons_observed(unsigned mask,int result) {
@@ -177,20 +184,23 @@ index da37a3c..50196d4 100644
  }
  }
 diff --git a/TouchProbe.cpp b/TouchProbe.cpp
-index 2f16e67..afd6f4c 100644
+index 2f16e67..8c1b82c 100644
 --- a/TouchProbe.cpp
 +++ b/TouchProbe.cpp
-@@ -21,6 +21,9 @@
+@@ -20,7 +20,12 @@
+ #include <libkern/c++/OSSharedPtr.h>
  #include <kern/thread.h>
  #include <kern/clock.h>
++#include <kern/debug.h>
  #include <pexpert/pexpert.h>
 +#include "ElishInputLog.h"
 +extern "C" void elish_touch_hid_probe(void);
 +extern "C" void native_buttons_probe(void);
++extern "C" void elish_hid_snapshot(char *out, unsigned size) __attribute__((weak_import));
  extern "C" {
  #include "GeniSpi.h"
  #include "NvtProtocol.h"
-@@ -165,7 +168,11 @@ void busDelay(void *, unsigned ms) {IOSleep(ms);}
+@@ -165,7 +170,11 @@ void busDelay(void *, unsigned ms) {IOSleep(ms);}
  
  void fail(unsigned step, int code) {native_touch_step = step; native_touch_error = code;}
  void rows(const Session &s);
@@ -203,7 +213,8 @@ index 2f16e67..afd6f4c 100644
  
  // snprintf returns the length it would have written, so a running offset must be clamped before the next append.
  struct Out {
-@@ -274,6 +281,9 @@ void rows(const Session &s) {
+@@ -273,7 +282,10 @@ void rows(const Session &s) {
+         s.spi.snap_dma_rxin, s.smmuSlot, s.smmuBank, s.smmuErr, (unsigned long long)s.dmaPhys);
  }
  
 -struct Stroke {int id, x0, y0, x1, y1, frames; uint32_t t0;};
@@ -214,7 +225,7 @@ index 2f16e67..afd6f4c 100644
  Stroke strokes[NVT_POINT_SLOTS];
  unsigned strokeCount;
  uint32_t touchMs() {
-@@ -291,7 +301,10 @@ void trackStrokes(unsigned count, const int *ids, const int *xs, const int *ys) {
+@@ -291,8 +303,11 @@ void trackStrokes(unsigned count, const int *ids, const int *xs, const int *ys)
          while (k < strokeCount && strokes[k].id != ids[i]) ++k;
          if (k == strokeCount) {
              if (strokeCount == NVT_POINT_SLOTS) continue;
@@ -226,7 +237,9 @@ index 2f16e67..afd6f4c 100644
 +        strokes[k].last = now;
          strokes[k].x1 = xs[i]; strokes[k].y1 = ys[i]; ++strokes[k].frames;
      }
-@@ -304,5 +317,7 @@ void trackStrokes(unsigned count, const int *ids, const int *xs, const int *ys) {
+     for (unsigned k = 0; k < strokeCount;) {
+@@ -303,20 +318,21 @@ void trackStrokes(unsigned count, const int *ids, const int *xs, const int *ys)
+         r[0] = (int32_t)strokes[k].t0; r[1] = (int32_t)(now - strokes[k].t0);
          r[2] = strokes[k].x0; r[3] = strokes[k].y0; r[4] = strokes[k].x1; r[5] = strokes[k].y1; r[6] = strokes[k].frames;
          native_touch_stroke_count = native_touch_stroke_count + 1;
 +        elish_input_log("ELISH TOUCH RATE: start-ms=%u span-ms=%u reports=%d max-gap-ms=%u\n",
@@ -234,7 +247,182 @@ index 2f16e67..afd6f4c 100644
          strokes[k] = strokes[--strokeCount];
      }
  }
-@@ -479,16 +494,15 @@ bool attention(Session &s) {
+ 
+-// The finger set in the digitizer's units (x 0..30480 across the firmware's x range, y 0..20320 across its y range), under the
+-// sequence lock TouchState.cpp describes, then the HID input's notification. Whether the firmware's axes match the panel's
+-// (orientation, mirroring) is for the first strokes on the tablet to show (native_touch_strokes).
++// The finger set in the panel's native 1600x2560 firmware units (YifePlayte ElishTouchFrame.h), under the sequence lock
++// TouchState.cpp describes, then the HID input's notification. ElishMacHidInput scales these to the HID digitizer range.
+ void publish(unsigned count, const nvt_point *p, const nvt_fw_info &info) {
++    (void)info;
+     int ids[NVT_POINT_SLOTS], xs[NVT_POINT_SLOTS], ys[NVT_POINT_SLOTS];
+-    const unsigned xmax = info.abs_x_max ? info.abs_x_max : 1, ymax = info.abs_y_max ? info.abs_y_max : 1;
+     for (unsigned i = 0; i < count && i < NVT_POINT_SLOTS; ++i) {
+         ids[i] = p[i].id;
+-        xs[i] = static_cast<int>(p[i].x * 30480u / xmax);
+-        ys[i] = static_cast<int>(p[i].y * 20320u / ymax);
++        xs[i] = static_cast<int>(p[i].x);
++        ys[i] = static_cast<int>(p[i].y);
+     }
+     if (count > NVT_POINT_SLOTS) count = NVT_POINT_SLOTS;
+     trackStrokes(count, ids, xs, ys);
+@@ -365,20 +381,19 @@ bool snapshot(Session &s) {
+ 
+ bool enable(Session &s) {
+     mark(s, 2);
+-    // GPLL0 feeds the DFS levels; vote for it (a shared vote, not an exclusive enable) and wait for lock.
+-    wr32(s.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff, rd32(s.gccVote.va, TB_GCC_GPLL0_ENABLE & 0xfff) | 1u);
+-    for (unsigned i = 0; i < 10000 && !(rd32(s.gccLow.va, TB_GCC_GPLL0_MODE) & (1u << 31)); ++i) IODelay(10);
+-    s.vals[6] = rd32(s.gccLow.va, TB_GCC_GPLL0_MODE);
+-    wr32(s.gccVote.va, TB_GCC_VOTE_ENABLE & 0xfff, rd32(s.gccVote.va, TB_GCC_VOTE_ENABLE & 0xfff) | TB_VOTE_ALL);
+-    // Branches with hardware clock gating (bit 1) show CLK_OFF while idle and wake on access, so only a branch without that bit
+-    // must have CLK_OFF clear.
+-    auto running = [](uint32_t cbcr) {return !(cbcr & TB_CBCR_CLK_OFF) || (cbcr & 2u);};
++    // Elish (Kona): vote only the S4 branch and its M/S AHB clocks (YifePlayte ElishTouchClock.h kElishTouchClockVotes =
++    // (1<<14)|(1<<6)|(1<<7)); the wrapper CORE/CORE_2X branches are not required to show CLK_OFF clear.
++    constexpr uint32_t kVotes = TB_VOTE_WRAP0_S4 | TB_VOTE_WRAP0_M_AHB | TB_VOTE_WRAP0_S_AHB;
++    constexpr uint32_t kSlaveHardwareGate = 1u << 1;   // gcc_qupv3_wrap_0_s_ahb_clk HWCG at CBCR bit 1
++    wr32(s.gccVote.va, TB_GCC_VOTE_ENABLE & 0xfff, rd32(s.gccVote.va, TB_GCC_VOTE_ENABLE & 0xfff) | kVotes);
+     bool ok = false;
+     for (unsigned i = 0; i < 2000 && !ok; ++i) {
+-        ok = running(rd32(s.gccQup.va, TB_HALT_M_AHB & 0xfff)) && running(rd32(s.gccQup.va, TB_HALT_S_AHB & 0xfff)) &&
+-             !(rd32(s.gccCore.va, TB_HALT_CORE & 0xfff) & TB_CBCR_CLK_OFF) &&
+-             !(rd32(s.gccCore.va, TB_HALT_CORE_2X & 0xfff) & TB_CBCR_CLK_OFF) &&
+-             !(rd32(s.gccQup.va, TB_HALT_S4 & 0xfff) & TB_CBCR_CLK_OFF);
++        const uint32_t votes = rd32(s.gccVote.va, TB_GCC_VOTE_ENABLE & 0xfff);
++        const uint32_t master = rd32(s.gccQup.va, TB_HALT_M_AHB & 0xfff);
++        const uint32_t slave = rd32(s.gccQup.va, TB_HALT_S_AHB & 0xfff);
++        const uint32_t engine = rd32(s.gccQup.va, TB_HALT_S4 & 0xfff);
++        ok = (votes & kVotes) == kVotes && !(master & TB_CBCR_CLK_OFF) && !(engine & TB_CBCR_CLK_OFF) &&
++             (!(slave & TB_CBCR_CLK_OFF) || (slave & kSlaveHardwareGate));
+         if (!ok) IODelay(10);
+     }
+     s.vals[0] = rd32(s.gccVote.va, TB_GCC_VOTE_ENABLE & 0xfff);
+@@ -389,7 +404,10 @@ bool enable(Session &s) {
+     s.vals[5] = rd32(s.gccQup.va, TB_HALT_S4 & 0xfff);
+     if (!ok) {fail(2, -110); return false;}   // never touch the engine without running clocks
+     const uint32_t cfg = tb_pin_cfg(TB_FUNC_QUP4, TB_DRIVE_6MA);
+-    for (unsigned i = 0; i < 4; ++i) wr32(s.tlmmSpi.va, i * TB_GPIO_STRIDE, cfg);
++    for (unsigned i = 0; i < 4; ++i) {
++        const uint32_t old = rd32(s.tlmmSpi.va, i * TB_GPIO_STRIDE);
++        wr32(s.tlmmSpi.va, i * TB_GPIO_STRIDE, (old & ~0x3ffu) | cfg);
++    }
+     for (unsigned i = 0; i < 4; ++i) s.vals[9 + i] = rd32(s.tlmmSpi.va, i * TB_GPIO_STRIDE);
+     mark(s, 3);   // the next accesses touch the engine: if the log stops here, the engine access hung
+     if (!mapRegion(TB_QUP_WRAPPER_BASE, 0x2000, s.wrapper) || !mapRegion(TB_SE_BASE, TB_SE_SIZE, s.se)) {fail(3, -12); return false;}
+@@ -440,8 +458,8 @@ bool prepareDma(Session &s) {
+ 
+ bool openBus(Session &s) {
+     mark(s, 4);
+-    s.spi.poll_limit = 400000;
+-    s.spi.poll_only = 2;             // keep the top-level IRQ enable: the status registers must stay visible to the poll
++    s.spi.poll_limit = 2000;
++    s.spi.poll_only = 1;             // drop the top-level IRQ enable; status registers stay pollable (no unhandled GIC IRQ)
+     // sheng's engine had FIFO_IF_DISABLE set by its firmware (GPI DMA mode) and needed the SE DMA path; pipa's is read in stage 2.
+     if (s.spi.info.fifo_disabled && !prepareDma(s)) return false;
+     int r = geni_spi_init(&s.spi);
+@@ -449,15 +467,39 @@ bool openBus(Session &s) {
+     return true;
+ }
+ 
++// Elish S4 clock source: YifePlayte's verified elish configuration selects the 19.2 MHz XO as the RCG source (an existing DFS
++// level whose CFG encodes XO / 1, or a plain RCG reprogrammed to XO / 1), then runs the SE at XO with divider 1.
+ bool configureClock(Session &s, unsigned hz) {
+-    struct tb_clock_choice choice = {};
+-    if (tb_choose_clock(s.levelHz, TB_DFS_LEVELS, s.spi.oversampling, hz, &choice)) {fail(5, -22); return false;}
+-    s.level = choice.level;
+-    s.div = choice.div;
+-    s.actualHz = choice.actual_hz;
+-    int r = geni_spi_set_clock(&s.spi, hz, static_cast<unsigned>(choice.sclk_hz), choice.level);
+-    if (r) {fail(5, r); return false;}
+-    r = geni_spi_setup(&s.spi, TB_SPI_MODE, 0);
++    (void)hz;
++    constexpr uint32_t kXoDivMask = 0x371f;   // mode (13:12), source select (10:8), half-integer divider (4:0)
++    constexpr unsigned kXo = 19200000;
++    const uint32_t dfs = rd32(s.gccQup.va, (TB_S4_RCG + TB_RCG_DFSR_CMD) & 0xfff);
++    const uint32_t cfg = rd32(s.gccQup.va, (TB_S4_RCG + TB_RCG_CFG) & 0xfff);
++    unsigned level = 0;
++    if (dfs & 1) {
++        bool found = false;
++        for (unsigned l = 0; l < TB_DFS_LEVELS; ++l) {
++            if ((rd32(s.gccQup.va, (TB_S4_RCG + TB_RCG_PERF_CFG(l)) & 0xfff) & kXoDivMask) == 1) {
++                level = l; found = true; break;
++            }
++        }
++        if (!found) {fail(5, -22); return false;}
++    } else if ((cfg & kXoDivMask) != 1) {
++        if (rd32(s.gccQup.va, (TB_S4_RCG + TB_RCG_CMD) & 0xfff) & 1) {fail(5, -16); return false;}
++        wr32(s.gccQup.va, (TB_S4_RCG + TB_RCG_CFG) & 0xfff, (cfg & ~kXoDivMask) | 1);
++        wr32(s.gccQup.va, (TB_S4_RCG + TB_RCG_CMD) & 0xfff, rd32(s.gccQup.va, (TB_S4_RCG + TB_RCG_CMD) & 0xfff) | 1);
++        bool settled = false;
++        for (unsigned i = 0; i < 1000; ++i) {
++            if (!(rd32(s.gccQup.va, (TB_S4_RCG + TB_RCG_CMD) & 0xfff) & 1)) {settled = true; break;}
++            IODelay(1);
++        }
++        if (!settled || (rd32(s.gccQup.va, (TB_S4_RCG + TB_RCG_CFG) & 0xfff) & kXoDivMask) != 1) {fail(5, -16); return false;}
++    }
++    s.level = level;
++    s.div = 1;
++    s.actualHz = kXo;
++    int r = geni_spi_setup(&s.spi, TB_SPI_MODE, 0);
++    if (!r) r = geni_spi_set_clock(&s.spi, kXo, kXo, level);
+     if (r) {fail(5, r); return false;}
+     return true;
+ }
+@@ -467,7 +509,9 @@ bool configureClock(Session &s, unsigned hz) {
+ // intr_cfg fields: enable 0, polarity 1, detection 3:2 (1 = rising edge), raw status 4, target 7:5; intr_status bit 0.
+ constexpr uint32_t kIntrCfg = 0x8, kIntrStatus = 0xc;
+ void armAttention(Session &s) {
+-    wr32(s.tlmmIrq.va, kIntrCfg, (1u << 4) | (1u << 2) | (1u << 1));
++    // GPIO39 as plain input first (YifePlayte clears the function/output bits), then the raw rising-edge detector.
++    wr32(s.tlmmIrq.va, 0, rd32(s.tlmmIrq.va, 0) & ~((0xfu << 2) | (1u << 9)));
++    wr32(s.tlmmIrq.va, kIntrCfg, (rd32(s.tlmmIrq.va, kIntrCfg) & ~0x1fu) | (1u << 4) | (1u << 2) | (1u << 1));
+     wr32(s.tlmmIrq.va, kIntrStatus, 0);
+     s.irqCfg = rd32(s.tlmmIrq.va, kIntrCfg);
+ }
+@@ -476,19 +520,57 @@ bool attention(Session &s) {
+     wr32(s.tlmmIrq.va, kIntrStatus, 0);
+     return true;
+ }
++
++constexpr uint32_t kElishEvent = 0x2FE00;
++
++// Read the NT36523 event buffer's reset state (+0x60), firmware info (+0x78, 38 bytes) and PID (+0x9a), mirroring YifePlayte's
++// ElishTouch.cpp firmwareRunning(): state 0xa0..0xaf, info[0]+info[1]==0xff, PID 0x5961 and 1600x2560 bounds.
++bool readFirmwareState(Session &s, nvt_fw_info *info, bool *running) {
++    uint8_t state = 0, b[38] = {}, pid[2] = {};
++    if (nvt_read(&s.chip, kElishEvent + 0x60, &state, 1) || nvt_read(&s.chip, kElishEvent + 0x78, b, sizeof b) ||
++        nvt_read(&s.chip, kElishEvent + 0x9a, pid, sizeof pid)) return false;
++    const unsigned x = (b[4] << 8) | b[5], y = (b[6] << 8) | b[7], product = (pid[1] << 8) | pid[0];
++    if (info) {
++        *info = {};
++        info->fw_ver = b[0]; info->x_num = b[2]; info->y_num = b[3];
++        info->abs_x_max = static_cast<uint16_t>(x); info->abs_y_max = static_cast<uint16_t>(y);
++        info->fw_type = b[13]; info->pid = static_cast<uint16_t>(product);
++    }
++    if (running)
++        *running = state >= 0xa0 && state <= 0xaf && b[0] == 0x1a && static_cast<uint8_t>(b[0] + b[1]) == 0xff &&
++                   product == 0x5961 && x == 1600 && y == 2560;
++    return true;
++}
++
++bool waitFirmwareReady(Session &s, nvt_fw_info *info) {
++    for (unsigned i = 0; i < 30; ++i) {
++        nvt_fw_info current = {};
++        bool running = false;
++        if (!readFirmwareState(s, &current, &running)) return false;
++        if (running) {if (info) *info = current; return true;}
++        IOSleep(10);
++    }
++    return false;
++}
++
++// Diagnostic boot arg elish-touch-snapshot=1: turn a touch failure that would otherwise only reach the GUI-covered console
++// into a readable panic snapshot (the GUI hides printf output and ramoops is RAM-only). Off unless the arg is passed.
++bool snapshotEnabled() {
++    unsigned value = 0;
++    return PE_parse_boot_argn("elish-touch-snapshot", &value, sizeof value) && value == 1;
++}
  }  // namespace
  
  // The firmware's coordinate range once the report loop runs, for the scripted strokes (autoTouchThread).
@@ -255,7 +443,7 @@ index 2f16e67..afd6f4c 100644
      if (hz < 100000 || hz > TB_SPI_MAX_HZ) hz = TB_SPI_DEFAULT_HZ;
      do {
          if (!snapshot(*s)) break;
-@@ -515,27 +529,12 @@ static void touchThread(void *, wait_result_t) {
+@@ -515,58 +597,80 @@ static void touchThread(void *, wait_result_t) {
              geni_spi_setup(&s->spi, TB_SPI_MODE, 0);
              rows(*s);
          }
@@ -277,38 +465,74 @@ index 2f16e67..afd6f4c 100644
 -            s->modeRc[i] = r;
 -            s->modeTried = i + 1;
 -            s->modeUsed = m;
--            rows(*s);
--            if (forced < 4) break;
--        }
 +        s->chip.bus = &s->bus;
 +        s->chip.scratch = s->tx;
 +        s->chip.rxbuf = s->rx;
-+        int r = nvt_identify_nt36523(&s->chip);
-+        elish_input_log("ELISH TOUCH: NT36523 trim=%02x:%02x:%02x:%02x:%02x:%02x rc=%d\n",
-+              s->chip.id[0], s->chip.id[1], s->chip.id[2], s->chip.id[3], s->chip.id[4], s->chip.id[5], r);
-         if (r) {fail(7, r); rows(*s); break;}
-         native_touch_stage_done = 3;
-         rows(*s);
-@@ -543,7 +542,7 @@ static void touchThread(void *, wait_result_t) {
-         if (!&native_touch_firmware || !&native_touch_firmware_size || !native_touch_firmware_size) {fail(8, -2); break;}
-         mark(*s, 8);
-         struct nvt_fw fw;
++        s->chip.reset_retries = 60;   // vendor: 10 polls of 10 ms; longer here to tell "slow" from "never"
++        struct nvt_fw fw = {};
++        // YifePlayte's elish driver checks first whether the controller already runs firmware (the stock image); only otherwise
++        // does it reset into the bootloader, identify the trim and download fw01.
++        bool resident = false;
++        nvt_fw_info residentInfo = {};
++        const bool residentRead = readFirmwareState(*s, &residentInfo, &resident);
++        elish_input_log("ELISH TOUCH: resident read=%d running=%d info=%02x/%04x/%ux%u\n",
++              residentRead, resident, residentInfo.fw_ver, residentInfo.pid, residentInfo.abs_x_max, residentInfo.abs_y_max);
++        int r = 0;
++        if (resident) {
++            nvt_select_nt36523(&s->chip);
++            s->info = residentInfo;
++            if (&native_touch_firmware && &native_touch_firmware_size && native_touch_firmware_size)
++                (void)nvt_fw_parse_nt36523(&fw, native_touch_firmware, native_touch_firmware_size);
++            native_touch_stage_done = 3;
++            rows(*s);
++            if (stage < 4) break;
++        } else {
++            r = nvt_identify_nt36523(&s->chip);
++            elish_input_log("ELISH TOUCH: NT36523 trim=%02x:%02x:%02x:%02x:%02x:%02x rc=%d\n",
++                  s->chip.id[0], s->chip.id[1], s->chip.id[2], s->chip.id[3], s->chip.id[4], s->chip.id[5], r);
++            if (r) {fail(7, r); rows(*s); break;}
++            native_touch_stage_done = 3;
+             rows(*s);
+-            if (forced < 4) break;
++            if (stage < 4) break;
++            if (!&native_touch_firmware || !&native_touch_firmware_size || !native_touch_firmware_size) {fail(8, -2); break;}
++            mark(*s, 8);
++            r = nvt_fw_parse_nt36523(&fw, native_touch_firmware, native_touch_firmware_size);
++            if (r) {fail(8, r); break;}
++            s->fwParts = fw.count; s->fwCasc = static_cast<unsigned>(fw.cascade_2nd_header);
++            s->fwIlm = fw.part[0].size; s->fwDlm = fw.part[1].size; s->fwSize = static_cast<unsigned>(native_touch_firmware_size);
++            mark(*s, 9);
++            r = nvt_download_firmware(&s->chip, &fw);
++            if (r) {fail(9, r); rows(*s); break;}
++            mark(*s, 10);
++            nvt_fw_info ready = {};
++            if (!waitFirmwareReady(*s, &ready)) {fail(10, NVT_ERR_TIMEOUT); break;}
++            s->info = ready;
+         }
+-        if (r) {fail(7, r); rows(*s); break;}
+-        native_touch_stage_done = 3;
+-        rows(*s);
+-        if (stage < 4) break;
+-        if (!&native_touch_firmware || !&native_touch_firmware_size || !native_touch_firmware_size) {fail(8, -2); break;}
+-        mark(*s, 8);
+-        struct nvt_fw fw;
 -        r = nvt_fw_parse(&fw, native_touch_firmware, native_touch_firmware_size);
-+        r = nvt_fw_parse_nt36523(&fw, native_touch_firmware, native_touch_firmware_size);
-         if (r) {fail(8, r); break;}
-         s->fwParts = fw.count; s->fwCasc = static_cast<unsigned>(fw.cascade_2nd_header);
-         s->fwIlm = fw.part[0].size; s->fwDlm = fw.part[1].size; s->fwSize = static_cast<unsigned>(native_touch_firmware_size);
-@@ -553,20 +552,29 @@ static void touchThread(void *, wait_result_t) {
-         if (r) {fail(9, r); rows(*s); break;}
-         mark(*s, 10);
-         r = nvt_start_reports(&s->chip, &s->info);
+-        if (r) {fail(8, r); break;}
+-        s->fwParts = fw.count; s->fwCasc = static_cast<unsigned>(fw.cascade_2nd_header);
+-        s->fwIlm = fw.part[0].size; s->fwDlm = fw.part[1].size; s->fwSize = static_cast<unsigned>(native_touch_firmware_size);
+-        mark(*s, 9);
+-        s->chip.reset_retries = 60;   // vendor: 10 polls of 10 ms; longer here to tell "slow" from "never"
+-        r = nvt_download_firmware(&s->chip, &fw);
+-        if (r) {fail(9, r); rows(*s); break;}
+-        mark(*s, 10);
+-        r = nvt_start_reports(&s->chip, &s->info);
 -        if (r == NVT_ERR_BUS || (r && !s->info.abs_x_max)) {fail(10, r); rows(*s); break;}
-+        if (r || s->info.abs_x_max != 1600 || s->info.abs_y_max != 2560 || s->info.pid != 0x5961) {
-+            fail(10, r ? r : NVT_ERR_FW);
++        if (s->info.abs_x_max != 1600 || s->info.abs_y_max != 2560 || s->info.pid != 0x5961) {
++            fail(10, NVT_ERR_FW);
 +            break;
 +        }
-+        elish_input_log("ELISH TOUCH: ready fw=%02x pid=%04x range=%ux%u spi=%llu fifo=%d\n",
-+              s->info.fw_ver, s->info.pid, s->info.abs_x_max, s->info.abs_y_max, s->actualHz, !s->spi.info.fifo_disabled);
++        elish_input_log("ELISH TOUCH: ready fw=%02x pid=%04x range=%ux%u spi=%llu fifo=%d resident=%d\n",
++              s->info.fw_ver, s->info.pid, s->info.abs_x_max, s->info.abs_y_max, s->actualHz, !s->spi.info.fifo_disabled, resident);
          native_touch_stage_done = 4;
          rows(*s);
          if (stage < 5) break;
@@ -322,9 +546,17 @@ index 2f16e67..afd6f4c 100644
 +        unsigned wdt = 0, failures = 0, stuckCount = 0;
 +        int stuckX = -1, stuckY = -1;
 +        bool stuckSuppressed = false;
++        uint32_t firstTouchMs = 0;
          for (;;) {
              // The rows about every half second, whatever the reports do (the log copies them every 10 s).
              if (++pass % 250 == 0) rows(*s);
++            if (snapshotEnabled() && firstTouchMs && !native_touch_hid_reports && touchMs() - firstTouchMs > 20000) {
++                char hid[192] = "HID snapshot unavailable";
++                if (elish_hid_snapshot) elish_hid_snapshot(hid, sizeof hid);
++                panic("ELISH TOUCH NO HID REPORTS step=%u err=%d frames=%u valid=%u reads=%u edges=%u bad=%u last=%d,%d\n%s\n",
++                      native_touch_step, native_touch_error, native_touch_frames, native_touch_valid, s->reads, s->edges, s->bad,
++                      native_touch_last_x, native_touch_last_y, hid);
++            }
 +            if (pass % 5000 == 0)
 +                elish_input_log("ELISH TOUCH: edges=%u reads=%u idle=%u checksum_bad=%u irq=%08x/%08x last=%d,%d hid_reports=%u\n",
 +                      s->edges, s->reads, s->idleReads, s->bad, rd32(s->tlmmIrq.va, kIntrCfg), rd32(s->tlmmIrq.va, kIntrStatus),
@@ -332,7 +564,7 @@ index 2f16e67..afd6f4c 100644
              native_touch_loop_step = 1;
              // A report when the line rose; without an edge for 500 ms, one anyway, in case the latch missed one. On the tablet
              // (2026-10-24) every finger report came with an edge, the lift included (676 edges, 671 reports in 5 strokes), and the
-@@ -579,7 +587,12 @@ static void touchThread(void *, wait_result_t) {
+@@ -579,7 +683,12 @@ static void touchThread(void *, wait_result_t) {
              }
              sinceRead = 0;
              native_touch_loop_step = 2;
@@ -346,7 +578,7 @@ index 2f16e67..afd6f4c 100644
              ++s->reads;
              for (unsigned q = 0; q < 24; ++q) s->last[q] = data[q];
              native_touch_loop_step = 3;
-@@ -587,78 +600,73 @@ static void touchThread(void *, wait_result_t) {
+@@ -587,78 +696,81 @@ static void touchThread(void *, wait_result_t) {
              if (recovery) {
                  ++s->recov;
                  // The stock driver downloads the firmware again after ten watchdog patterns in a row.
@@ -357,7 +589,7 @@ index 2f16e67..afd6f4c 100644
 -                    if (!nvt_download_firmware(&s->chip, &fw)) {(void)nvt_start_reports(&s->chip, &s->info); armAttention(*s);}
 +                    nvt_fw_info recovered = {};
 +                    r = nvt_download_firmware(&s->chip, &fw);
-+                    if (!r) r = nvt_start_reports(&s->chip, &recovered);
++                    if (!r && !waitFirmwareReady(*s, &recovered)) r = NVT_ERR_TIMEOUT;
 +                    if (r || recovered.abs_x_max != s->info.abs_x_max || recovered.abs_y_max != s->info.abs_y_max ||
 +                        recovered.pid != s->info.pid) {fail(11, r ? r : NVT_ERR_FW); break;}
 +                    armAttention(*s);
@@ -377,6 +609,7 @@ index 2f16e67..afd6f4c 100644
 -            unsigned n = nvt_parse_points(data, &s->info, pts, NVT_POINT_SLOTS);
 +            unsigned n = nvt_parse_points_nt36523(data, &s->info, pts, NVT_POINT_SLOTS);
              native_touch_frames = native_touch_frames + 1;
++            if (n && !firstTouchMs) firstTouchMs = touchMs();
              native_touch_contacts = n;
              if (n) {native_touch_last_x = pts[0].x; native_touch_last_y = pts[0].y;}
              native_touch_loop_step = 5;
@@ -401,11 +634,11 @@ index 2f16e67..afd6f4c 100644
 +            const unsigned emitN = stuckSuppressed ? 0u : n;
              // An empty report only once after the last finger lifted: the reads without an edge return empty reports too.
 -            if (n || published) publish(n, pts, s->info);
+-            published = n;
 +            if (emitN || published) publish(emitN, pts, s->info);
 +            if (!!emitN != !!published)
 +                elish_input_log("ELISH TOUCH: %s x=%d y=%d contacts=%u hid_reports=%u\n",
 +                      emitN ? "down" : "up", native_touch_last_x, native_touch_last_y, emitN, native_touch_hid_reports);
--            published = n;
 +            published = emitN;
          }
      } while (0);
@@ -445,12 +678,18 @@ index 2f16e67..afd6f4c 100644
 -        publish(0, nullptr, gAutoInfo);
 -        native_touch_auto_done = i + 1;
 -        IOSleep(1500);
--    }
 +    elish_input_log("ELISH TOUCH: stage=%u rc=%d download_stage=%u attempt=%u wait=%02x reset=%02x crc=%02x info=%02x/%04x/%ux%u\n",
 +          native_touch_step, native_touch_error, s->chip.dl_stage, s->chip.dl_attempt, s->chip.dl_wait_value,
 +          s->chip.dl_reset_state[0], s->chip.crc_flags, s->info.fw_ver, s->info.pid, s->info.abs_x_max, s->info.abs_y_max);
 +    for (const auto &line : native_touch_rows) elish_input_log("ELISH TOUCH: %s\n", line);
 +    for (const auto &line : native_touch_trace) elish_input_log("ELISH TOUCH: %s\n", line);
++    if (snapshotEnabled() && native_touch_error) {
++        char hid[192] = "HID snapshot unavailable";
++        if (elish_hid_snapshot) elish_hid_snapshot(hid, sizeof hid);
++        panic("ELISH TOUCH FAIL step=%u err=%d done=%u/%u\n%s\n%s\n%s\n%s\n%s\n",
++              native_touch_step, native_touch_error, native_touch_stage_done, native_touch_stage_req,
++              native_touch_rows[0], native_touch_rows[1], native_touch_rows[2], native_touch_rows[3], hid);
+     }
  }
  
  extern "C" void native_touch_probe(void) {
