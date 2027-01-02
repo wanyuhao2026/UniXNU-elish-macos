@@ -356,6 +356,13 @@ jobs:
           export UNIXNU_OUT="$GITHUB_WORKSPACE/out"
           ./unixnu build kernel -D "$GITHUB_WORKSPACE/device" --out "$GITHUB_WORKSPACE/out" --os macos-27
 
+      - name: Inject SPI IOHIDEventDriver personality for touch and buttons
+        run: |
+          set -euo pipefail
+          KPATH="$(find out/elish/macos-27.3-26C5035r -name kernel.macho | head -1)"
+          test -n "$KPATH" && test -f "$KPATH"
+          python3 "$GITHUB_WORKSPACE/device/scripts/inject-hid-personality.py" "$KPATH"
+
       - name: Publish compiled kernel.macho to private release (never public artifact)
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
