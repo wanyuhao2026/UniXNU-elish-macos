@@ -179,6 +179,7 @@ kernel_args = [
   "offline-hid-home=1",
   "elish-touch=5",
   "elish-touch-snapshot=1",
+  "elish-touch-deadline=90",
   "vsync=60",
   "vsync-fixed=1",
   "smp=1",
