@@ -103,6 +103,7 @@ void boot_progress_poll(void);
 void boot_progress_process_stage(int, const char *, const char *);
 void boot_progress_exit(int, const char *, int, unsigned, u64);
 void boot_progress_panic_hook(void);
+void boot_progress_hold_scanout(void);
 int boot_progress_prepare_scanout(void);
 void boot_progress_cancel_scanout(void);
 int boot_progress_pulse_anchor(unsigned long, u64, unsigned, unsigned, unsigned);
@@ -1355,9 +1356,14 @@ static void display_status(void) {
 }
 
 // The display hand-off of sheng's progress page (LegacyDisplayProbe.cpp asks before a CPU scanout copy): there is no page on
-// this board, so the display always takes the frame buffer; the first copy is logged as the first frame.
+// this board, so the display always takes the frame buffer; the first copy is logged as the first frame. Once a diagnostic
+// panic holds it (boot_progress_hold_scanout), every copy is refused: the panic screen draws once and parks only its own CPU,
+// so the compositor still copying from the other cores would repaint the GUI over the message.
+static volatile u32 scanout_hold;
+void boot_progress_hold_scanout(void) {__atomic_store_n(&scanout_hold, 1u, __ATOMIC_RELEASE);}
 int boot_progress_prepare_scanout(void) {
   static int first = 1;
+  if (__atomic_load_n(&scanout_hold, __ATOMIC_ACQUIRE)) return 0;
   if (first) {first = 0; line("display: ", "first scanout copy, the display takes the frame buffer");}
   return 1;
 }
