@@ -219,7 +219,7 @@ jobs:
           echo "ELISH_ZAP_FIRMWARE=$FW_DIR/a650_zap.elf" >> "$GITHUB_ENV"
           echo "ELISH_SQE_FIRMWARE=$FW_DIR/a650_sqe.fw" >> "$GITHUB_ENV"
 
-      - name: Fetch NT36523 touch refs, QcomGeniSpi, and private touch firmware
+      - name: Fetch NT36523 touch refs, QcomGeniSpi, and touch firmware
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
@@ -246,7 +246,43 @@ jobs:
             shasum -a 256 "$TFW_DIR"/*
             echo "ELISH_TOUCH_FIRMWARE=$TFW_DIR/novatek_nt36523_k81a_fw01.bin" >> "$GITHUB_ENV"
           else
-            echo "::warning::Private NT36523 touch firmware unavailable (PRIVATE_REPO_TOKEN missing or release download failed); building without touch input. Set PRIVATE_REPO_TOKEN with read access to $PRIVATE_REPO to enable touch support."
+            rm -f "$TFW_DIR/novatek_nt36523_k81a_fw01.bin"
+            echo "::notice::Private NT36523 touch firmware unavailable (PRIVATE_REPO_TOKEN missing or release download failed); using pinned public firmware source: LineageOS android_kernel_xiaomi_sm8250 @ed003aae for novatek_nt36523_k81a_fw01.bin."
+            curl -fsSL -o "$TFW_DIR/novatek_nt36523_k81a_fw01.bin.ihex" \
+              "https://raw.githubusercontent.com/LineageOS/android_kernel_xiaomi_sm8250/ed003aaeb70cdc803c423d15f175050709ce14a4/firmware/novatek_nt36523_k81a_fw01.bin.ihex"
+            echo "f574478e8f6e6047636ebb811fdc713ccacf02fbd066f8cbc211b8b38fb355ce  $TFW_DIR/novatek_nt36523_k81a_fw01.bin.ihex" | shasum -a 256 -c -
+            python3 - "$TFW_DIR/novatek_nt36523_k81a_fw01.bin.ihex" "$TFW_DIR/novatek_nt36523_k81a_fw01.bin" <<'PY'
+          import sys
+          src, dst = sys.argv[1], sys.argv[2]
+          mem = {}
+          base = 0
+          for line in open(src, encoding='ascii'):
+              line = line.strip()
+              if not line.startswith(':'):
+                  continue
+              n = int(line[1:3], 16)
+              addr = int(line[3:7], 16)
+              kind = int(line[7:9], 16)
+              data = bytes.fromhex(line[9:9 + 2 * n])
+              if kind == 0:
+                  for i, b in enumerate(data):
+                      mem[base + addr + i] = b
+              elif kind == 2:
+                  base = int(data.hex(), 16) << 4
+              elif kind == 4:
+                  base = int(data.hex(), 16) << 16
+              elif kind == 1:
+                  break
+          lo, hi = min(mem), max(mem) + 1
+          out = bytearray(hi - lo)
+          for a, b in mem.items():
+              out[a - lo] = b
+          open(dst, 'wb').write(out)
+          print(f'converted {len(out)} bytes (base {lo:#x})')
+          PY
+            echo "33d2e0a9217df7e898a96728631f3b6decd85ddb7d4112b38b9d7d6d162d6938  $TFW_DIR/novatek_nt36523_k81a_fw01.bin" | shasum -a 256 -c -
+            shasum -a 256 "$TFW_DIR"/*
+            echo "ELISH_TOUCH_FIRMWARE=$TFW_DIR/novatek_nt36523_k81a_fw01.bin" >> "$GITHUB_ENV"
           fi
 
       - name: Fetch QcaBluetooth and private QCA6390 radio firmware
