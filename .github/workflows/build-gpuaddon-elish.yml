@@ -1,0 +1,259 @@
+name: Build elish macOS 27.3 GPU Addon (Turnip + AdrenoMetal, A650 floor compat)
+
+on:
+  workflow_dispatch:
+    inputs:
+      unixnu_ref:
+        description: "UniXNU commit whose Mesa/AdrenoMetal build scripts and pins are used"
+        required: false
+        default: "2f3261115d54a0bb086d72f4b298436603f0012e"
+      adrenometal_ref:
+        description: "AdrenoMetal revision with the Adreno650 ABI (a4f768f6)"
+        required: false
+        default: "a4f768f65f08cd7c1b1e33588a1d600774641049"
+      tag:
+        description: "Artifact tag suffix"
+        required: false
+        default: "elish-macos27"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-gpuaddon-elish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  UNIXNU_PAGE_SIZE: "4096"
+
+jobs:
+  build-gpuaddon:
+    name: Build Turnip + AdrenoMetal gpuaddon (macOS 27 arm64e, elish A650)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: elish
+
+      - name: Install build dependencies (meson, ninja, cmake, bison, flex, glslang, llvm, rust 1.98.0)
+        run: |
+          set -euo pipefail
+          brew install meson ninja cmake pkg-config bison flex glslang shaderc llvm python@3.13
+          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.0
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustup override set 1.98.0 || true
+          /opt/homebrew/opt/llvm/bin/llvm-as --version | head -n 1
+          glslangValidator --version | head -n 1
+          /opt/homebrew/opt/bison/bin/bison --version | head -n 1
+
+      - name: Clone upstream UniXNU at the pinned revision and required submodules
+        run: |
+          set -euo pipefail
+          git init unixnu-upstream
+          git -C unixnu-upstream remote add origin https://github.com/UniXNU/UniXNU.git
+          git -C unixnu-upstream fetch --depth 1 origin "${{ inputs.unixnu_ref }}"
+          git -C unixnu-upstream checkout --detach FETCH_HEAD
+          git -C unixnu-upstream log -1 --oneline
+          git -C unixnu-upstream submodule update --init --depth 1 drivers/Adreno740 drivers/AdrenoMetal drivers/GopFramebuffer kits/AdrenoPM4
+          # AdrenoMetal a4f768f6 is the Adreno650-ABI-compatible revision the working pipa addon used.
+          git -C unixnu-upstream/drivers/AdrenoMetal fetch --depth 1 origin "${{ inputs.adrenometal_ref }}"
+          git -C unixnu-upstream/drivers/AdrenoMetal checkout --detach "${{ inputs.adrenometal_ref }}"
+          git -C unixnu-upstream/drivers/AdrenoMetal log -1 --oneline
+
+      - name: Fetch pinned Mesa and metal2vulkan sources & create venv
+        run: |
+          set -euo pipefail
+          TREE="$PWD/unixnu-upstream"
+
+          python3 - "$TREE" <<'PY'
+          import json, pathlib, subprocess, sys
+
+          root = pathlib.Path(sys.argv[1])
+          comp_pins = json.loads((root / "scripts/data/adreno-compiler-inputs.json").read_text())
+          m2v_pin = json.loads((root / "scripts/data/gpu-metal-vulkan-inputs.json").read_text())["translator"]
+
+          def checkout_repo(dest: pathlib.Path, spec: dict, sparse_dirs=None):
+              if (dest / ".git").exists():
+                  head = subprocess.check_output(["git", "-C", str(dest), "rev-parse", "HEAD"], text=True).strip()
+                  if head == spec["commit"]:
+                      print(f"Already at {spec['commit']} in {dest}")
+                      return
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              repos = [spec["repository"]]
+              if spec.get("mirror"):
+                  repos.append(spec["mirror"])
+              last_err = None
+              for url in repos:
+                  try:
+                      if dest.exists():
+                          subprocess.run(["rm", "-rf", str(dest)], check=True)
+                      subprocess.run(["git", "init", "-q", str(dest)], check=True)
+                      subprocess.run(["git", "-C", str(dest), "remote", "add", "origin", url], check=True)
+                      if sparse_dirs:
+                          subprocess.run(["git", "-C", str(dest), "sparse-checkout", "init", "--cone"], check=True)
+                          subprocess.run(["git", "-C", str(dest), "sparse-checkout", "set", *sparse_dirs], check=True)
+                      subprocess.run(
+                          ["git", "-C", str(dest), "fetch", "--depth", "1", "--filter=blob:none", "origin", spec["commit"]],
+                          check=True,
+                      )
+                      subprocess.run(["git", "-C", str(dest), "checkout", "--detach", spec["commit"]], check=True)
+                      print(f"Checked out {spec['commit']} from {url} -> {dest}")
+                      return
+                  except subprocess.CalledProcessError as exc:
+                      last_err = exc
+                      print(f"Fetch from {url} failed: {exc}; trying fallback if any")
+              raise SystemExit(f"Failed to fetch {spec['commit']}: {last_err}")
+
+          m2v_dir = root / ".cache/gpu-reference/metal2vulkan"
+          checkout_repo(m2v_dir, m2v_pin)
+
+          mesa_dir = root / ".cache/mesa-work"
+          checkout_repo(mesa_dir, comp_pins["mesa"], comp_pins["mesa"].get("sparse_directories"))
+          for patch in comp_pins["patches"]:
+              print(f"Applying {patch}")
+              subprocess.run(["git", "-C", str(mesa_dir), "apply", str(root / patch)], check=True)
+          PY
+
+          python3 -m venv "$TREE/.cache/mesa-venv"
+          "$TREE/.cache/mesa-venv/bin/python" -m pip install --upgrade pip
+          "$TREE/.cache/mesa-venv/bin/python" -m pip install -r "$TREE/scripts/requirements-adreno-compiler.txt"
+
+      - name: Apply elish AdrenoMetal/metal2vulkan patches (0015 floor compat, 0016 refusal text, 0017 texture refusal log)
+        run: |
+          set -euo pipefail
+          TREE="$PWD/unixnu-upstream"
+          ELISH="$PWD/elish"
+          METAL="$TREE/drivers/AdrenoMetal"
+
+          cp "$ELISH/patches/metal/0015-runtime-a650-floor-compat.patch" "$METAL/bridge/patches/0015-runtime-a650-floor-compat.patch"
+          git -C "$METAL" apply -p3 "$ELISH/patches/metal/0016-bridge-short-refusal-error.patch"
+          git -C "$METAL" apply -p3 "$ELISH/patches/metal/0017-frontend-stderr-texture-refusal.patch"
+          echo "Applied 0016 and 0017 to AdrenoMetal a4f768f6; staged 0015 for the metal2vulkan bridge build"
+
+          python3 - "$TREE/scripts/build-adreno-metal-bridge.py" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          src = p.read_text()
+          target = "    '0096-consumer-worker-start.patch',\n"
+          if target in src:
+              src = src.replace(target, "", 1)
+              print("Removed 0096-consumer-worker-start.patch from build-adreno-metal-bridge.py (not in AdrenoMetal a4f768f6)")
+          anchor = "    '0014-runtime-m65-compact-descriptor-pool-and-slabs.patch',\n"
+          entry = "    '0015-runtime-a650-floor-compat.patch',\n"
+          if entry not in src:
+              assert anchor in src, "Failed to locate 0014 entry in build-adreno-metal-bridge.py"
+              src = src.replace(anchor, anchor + entry, 1)
+              print("Registered 0015-runtime-a650-floor-compat.patch in build-adreno-metal-bridge.py")
+          p.write_text(src)
+          PY
+
+          python3 - "$TREE/scripts/rust-pac-rewrite.py" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          lines = p.read_text().splitlines(True)
+          out = []
+          patched = False
+          for line in lines:
+              if line.strip() == "if tc_reason is None:" and not patched:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  out.append(f"{indent}if tc_reason is None and 'OUTLINED_FUNCTION_' in name:\n")
+                  out.append(f"{indent}    tc_reason = 'outlined_tail_call'\n")
+                  patched = True
+              out.append(line)
+          assert patched, "Failed to locate 'if tc_reason is None:' in rust-pac-rewrite.py"
+          p.write_text("".join(out))
+          print("Patched rust-pac-rewrite.py (OUTLINED_FUNCTION_ -> outlined_tail_call)")
+          PY
+
+      - name: Build Turnip (macos27), NativeAdrenoMetal.bundle and gpu-addon
+        env:
+          UNIXNU_OUT: ${{ github.workspace }}/out/elish
+        run: |
+          set -euo pipefail
+          TREE="$PWD/unixnu-upstream"
+          mkdir -p "$UNIXNU_OUT/gpu-metal" "$UNIXNU_OUT/profile-binaries"
+          cd "$TREE"
+
+          python3 scripts/build-turnip-darwin.py --target macos27 2>&1 | tee "$UNIXNU_OUT/profile-binaries/turnip-build.log"
+          python3 scripts/build-adreno-metal-plugin.py --target macos27 --no-replay --pagesize 4096 2>&1 | tee "$UNIXNU_OUT/profile-binaries/plugin-build.log"
+
+          BUNDLE="$TREE/build/adreno-metal-plugin-macos27/NativeAdrenoMetal.bundle"
+          python3 - "$BUNDLE/Contents/Info.plist" <<'PY'
+          import pathlib, plistlib, sys
+          p = pathlib.Path(sys.argv[1])
+          d = plistlib.loads(p.read_bytes())
+          d.setdefault("CFBundleDevelopmentRegion", "English")
+          d.setdefault("CFBundleInfoDictionaryVersion", "6.0")
+          d.setdefault("CFBundleName", "NativeAdrenoMetal")
+          d.setdefault("CFBundleSignature", "????")
+          d.setdefault("CFBundleSupportedPlatforms", ["MacOSX"])
+          d.setdefault("DTPlatformName", "macosx")
+          d.setdefault("DTPlatformVersion", "27.3")
+          p.write_bytes(plistlib.dumps(d))
+          print("Updated Info.plist keys:", sorted(d.keys()))
+          PY
+          codesign --force --sign - --pagesize 4096 --identifier org.blu-sharky.NativeAdrenoMetal "$BUNDLE"
+          codesign --verify --strict "$BUNDLE"
+
+          python3 - "$TREE/build/adreno-metal-plugin-macos27/trust.json" "$BUNDLE" <<'PY'
+          import json, pathlib, re, subprocess, sys
+          p = pathlib.Path(sys.argv[1])
+          d = json.loads(p.read_text())
+          detail = subprocess.run(['codesign', '--display', '--verbose=4', sys.argv[2]], capture_output=True, text=True, check=True).stderr
+          d['cdhash'] = re.search(r'^CDHash=([a-f0-9]{40})$', detail, re.M)[1]
+          p.write_text(json.dumps(d, indent=2) + '\n')
+          print("Updated trust.json:", d)
+          PY
+
+          EXE="$BUNDLE/Contents/MacOS/NativeAdrenoMetal"
+          TURNIP="$BUNDLE/Contents/MacOS/libvulkan_freedreno.dylib"
+          if grep -a -q -F 'runtime floor: ' "$EXE"; then
+            echo "FAIL: unpatched metal2vulkan floor text is still in the bridge"; exit 1
+          fi
+          if grep -a -q -F 'no bundled Vulkan device meets the runtime contract: ' "$EXE"; then
+            echo "FAIL: unpatched metal2vulkan refusal text is still in the bridge"; exit 1
+          fi
+          if ! grep -a -q -F 'nam-refuse-surf' "$EXE"; then
+            echo "FAIL: 0017 texture refusal diagnostics are missing from the frontend"; exit 1
+          fi
+          if ! grep -a -q -F 'NativeAdreno contract:' "$TURNIP"; then
+            echo "FAIL: Turnip runtime capability diagnostics are missing"; exit 1
+          fi
+          echo "Verified patched NativeAdrenoMetal ($(stat -f%z "$EXE") bytes) and Turnip ($(stat -f%z "$TURNIP") bytes)"
+
+          ADRENO_PLUGIN_DIR="$TREE/build/adreno-metal-plugin-macos27" \
+            python3 scripts/make-gpu-addon.py --prefix GPUBundles --publish --no-daemon "$UNIXNU_OUT/gpu-metal/gpu-addon-macos27.bin" \
+            2>&1 | tee "$UNIXNU_OUT/profile-binaries/gpu-addon.log"
+
+      - name: Collect checksums and stage artifacts
+        run: |
+          set -euo pipefail
+          TREE="$PWD/unixnu-upstream"
+          STAGE="$PWD/gpuaddon-artifacts"
+          mkdir -p "$STAGE"
+          cp -R out/elish/gpu-metal/* "$STAGE/" 2>/dev/null || true
+          cp -R "$TREE/build/adreno-metal-plugin-macos27/NativeAdrenoMetal.bundle" "$STAGE/" 2>/dev/null || true
+          cp "$TREE/build/adreno-metal-plugin-macos27/trust.json" "$STAGE/" 2>/dev/null || true
+          cp "$TREE/build/mesa-tu-macos27/src/freedreno/vulkan/libvulkan_freedreno.dylib" "$STAGE/" 2>/dev/null || true
+          cp out/elish/profile-binaries/*.log "$STAGE/" 2>/dev/null || true
+          (cd "$STAGE" && find . -maxdepth 4 -type f -exec shasum -a 256 {} + | sort > SHA256SUMS.txt)
+          cat "$STAGE/SHA256SUMS.txt"
+
+      - name: Upload gpuaddon artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elish-gpuaddon-${{ inputs.tag }}-${{ github.run_number }}
+          path: gpuaddon-artifacts/
+          retention-days: 30
