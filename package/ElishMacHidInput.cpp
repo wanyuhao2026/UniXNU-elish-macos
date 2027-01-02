@@ -15,12 +15,14 @@
 //   - Optional boot-arg `elish-touch-rot=0..3` rotates touch coordinates (default 0 = native portrait).
 #include "OriginalHidDeviceMacABI.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOWorkLoop.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/c++/OSIterator.h>
 #include <libkern/c++/OSKext.h>
 #include <libkern/c++/OSNumber.h>
@@ -54,6 +56,7 @@ constexpr uint32_t kBtnVolUp = 1u << 2;
 constexpr uint32_t kBtnVolDown = 1u << 3;
 constexpr uint32_t kBtnVolBoth = kBtnVolUp | kBtnVolDown;
 constexpr unsigned kTouchFingers = 10;
+constexpr uint32_t kUsageGuardTicks = 100u;      // 10 s of 100 ms restores after the event driver matches
 
 // Ten-finger Touch Screen collection from ShengHidInput NativeHidInput.cpp: per finger Tip Switch (bit 0),
 // Touch Valid (bit 1, kept set down and lifting so IOHIDEventDriver does not turn it into a palm), Contact
@@ -129,13 +132,46 @@ volatile unsigned gHidTouchNotify = 0, gHidTouchSend = 0, gHidTouchReports = 0, 
 volatile unsigned gHidTouchErrors = 0;
 volatile int gHidLastResult = -1;
 
+// The built-in display's container UUID, made as NativeLegacyDisplay::containerID makes it: FNV-1a of /chosen/unique-chip-id,
+// then of the label, twice; name-based version bits, RFC 4122 variant. On macOS 27.3 WindowServer pairs a digitizer with the
+// display whose IOMFBUUID equals the digitizer service's displayUUID; without the property it treats the service as no
+// digitizer added (ShengHidInput macOS run41).
+static const char *containerUUID() {
+    static char text[37];
+    if (text[0]) return text;
+    uint64_t seed = 0;
+    if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+        OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
+        if (id && id->getLength() >= sizeof(seed)) memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
+        chosen->release();
+    }
+    static const char label[] = "builtin-display-container";
+    uint8_t u[16];
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned i = 0; i < 8; ++i) h = (h ^ ((seed >> (8 * i)) & 0xff)) * 0x100000001b3ull;
+    for (unsigned half = 0; half < 2; ++half) {
+        for (const char *c = label; *c; ++c) h = (h ^ static_cast<uint8_t>(*c)) * 0x100000001b3ull;
+        h = (h ^ half) * 0x100000001b3ull;
+        for (unsigned i = 0; i < 8; ++i) u[half * 8 + i] = static_cast<uint8_t>(h >> (8 * i));
+    }
+    u[6] = static_cast<uint8_t>((u[6] & 0x0f) | 0x50);
+    u[8] = static_cast<uint8_t>((u[8] & 0x3f) | 0x80);
+    snprintf(text, sizeof(text), "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+             u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+    return text;
+}
+
 // Leave the device's matching usages alone. After the keyboard personality binds, classify its IOHIDInterface
-// and event service as direct touch (backboardd's digitizer filter looks at the service's primary usage).
+// and event service as direct touch and tie it to the display: WindowServer's digitizer listener matches the
+// service's primary usage pair and pairs it with the display by displayUUID / kUSBContainerID.
 static bool publishDigitizerProperties(IORegistryEntry *entry) {
+    const char *uuid = containerUUID();
     return entry->setProperty("Built-In", kOSBooleanTrue) &&
            entry->setProperty("DisplayIntegrated", kOSBooleanTrue) &&
            entry->setProperty("PrimaryUsagePage", 0x0dULL, 32) &&
-           entry->setProperty("PrimaryUsage", 4ULL, 32);
+           entry->setProperty("PrimaryUsage", 4ULL, 32) &&
+           entry->setProperty("kUSBContainerID", uuid) &&
+           entry->setProperty("displayUUID", uuid);
 }
 
 // The registered IOHIDEventDriver below this device, retained (depth covers IOHIDDevice -> IOHIDInterface -> driver).
@@ -161,6 +197,41 @@ static IOService *copyEventDriver(IORegistryEntry *parent, unsigned depth) {
     return found;
 }
 
+static bool hasUsagePair(IORegistryEntry *entry, uint32_t page, uint32_t usage) {
+    OSNumber *p = OSDynamicCast(OSNumber, entry->getProperty("PrimaryUsagePage"));
+    OSNumber *u = OSDynamicCast(OSNumber, entry->getProperty("PrimaryUsage"));
+    return p && u && p->unsigned32BitValue() == page && u->unsigned32BitValue() == usage;
+}
+
+// The registered IOHIDEventDriver below this device whose IOHIDInterface is the direct touch collection (0x0d/4);
+// preferred over the keyboard-matched driver when the report descriptor gets its own interface for the touch collection.
+static IOService *copyTouchEventDriver(IORegistryEntry *parent, unsigned depth) {
+    if (!parent || !depth) return nullptr;
+    OSIterator *children = parent->getChildIterator(gIOServicePlane);
+    if (!children) return nullptr;
+    IOService *found = nullptr;
+    while (OSObject *object = children->getNextObject()) {
+        IOService *child = OSDynamicCast(IOService, object);
+        if (!child || child->isInactive()) continue;
+        if (child->metaCast("IOHIDEventDriver")) {
+            if (child->getState() & kIOServiceRegisteredState) {
+                IORegistryEntry *interface = child->copyParentEntry(gIOServicePlane);
+                const bool touch = interface && interface->metaCast("IOHIDInterface") && hasUsagePair(interface, 0x0d, 4);
+                OSSafeReleaseNULL(interface);
+                if (touch) {
+                    child->retain();
+                    found = child;
+                    break;
+                }
+            }
+            continue;
+        }
+        if ((found = copyTouchEventDriver(child, depth - 1))) break;
+    }
+    OSSafeReleaseNULL(children);
+    return found;
+}
+
 }  // namespace
 
 class ElishMacHidInput : public IOHIDDevice {
@@ -172,6 +243,8 @@ class ElishMacHidInput : public IOHIDDevice {
     IOTimerEventSource *fVolChordTimer = nullptr;
     IOTimerEventSource *fA11yTimer = nullptr;
     IOService *fEventDriver = nullptr;
+    IORegistryEntry *fTouchInterface = nullptr;
+    uint32_t fGuardTicks = 0;
 
     uint32_t fLastSeq = 0;
     uint32_t fTouchDispatches = 0;
@@ -291,28 +364,41 @@ void ElishMacHidInput::volChordTick(OSObject *owner, IOTimerEventSource *timer) 
 bool ElishMacHidInput::match() {
     if (isInactive()) return false;
     if (fEventDriver) {
-        if (!fEventDriver->isInactive()) return true;
+        if (!fEventDriver->isInactive()) {
+            // Startup usage guard: the event driver publishes on the keyboard usage pair; keep restoring the digitizer
+            // classification (usage 0x0d/4, display UUID) while WindowServer's digitizer listener examines the service.
+            if (fGuardTicks < kUsageGuardTicks) {
+                if (fTouchInterface) publishDigitizerProperties(fTouchInterface);
+                publishDigitizerProperties(fEventDriver);
+                fGuardTicks = fGuardTicks + 1;
+            }
+            return true;
+        }
         OSSafeReleaseNULL(fEventDriver);
+        OSSafeReleaseNULL(fTouchInterface);
         gHidMatched = 0;
         gHidPublished = 0;
     }
     gHidMatchPolls = gHidMatchPolls + 1;
-    IOService *driver = copyEventDriver(this, 4);
+    IOService *driver = copyTouchEventDriver(this, 4);
+    if (!driver) driver = copyEventDriver(this, 4);
     if (!driver) return false;
     IORegistryEntry *interface = driver->copyParentEntry(gIOServicePlane);
     const bool classified = interface && interface->metaCast("IOHIDInterface") &&
         publishDigitizerProperties(interface) && publishDigitizerProperties(driver);
-    OSSafeReleaseNULL(interface);
     if (!classified) {
+        OSSafeReleaseNULL(interface);
         OSSafeReleaseNULL(driver);
         return false;
     }
     fEventDriver = driver;
+    fTouchInterface = interface;
+    fGuardTicks = 0;
     gHidMatched = 1;
     gHidPublished = 1;
     snprintf(gHidDriverClass, sizeof gHidDriverClass, "%s", driver->getMetaClass()->getClassName());
-    printf("ELISH HID: matched %s after %u polls\n",
-           gHidDriverClass, static_cast<unsigned>(gHidMatchPolls));
+    printf("ELISH HID: matched %s after %u polls, displayUUID=%s\n",
+           gHidDriverClass, static_cast<unsigned>(gHidMatchPolls), containerUUID());
     return true;
 }
 
@@ -320,6 +406,7 @@ void ElishMacHidInput::matchTick(OSObject *owner, IOTimerEventSource *timer) {
     auto *self = OSDynamicCast(ElishMacHidInput, owner);
     if (!self) return;
     if (!self->match()) timer->setTimeoutMS(250);
+    else if (self->fGuardTicks < kUsageGuardTicks) timer->setTimeoutMS(100);
 }
 
 void ElishMacHidInput::touchSend() {
@@ -518,6 +605,8 @@ bool ElishMacHidInput::start(IOService *provider) {
     setProperty("DisplayIntegrated", kOSBooleanTrue);
     setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
     setProperty("AbsoluteAxisBoundsRemovalPercentage", static_cast<unsigned long long>(0), 32);
+    setProperty("kUSBContainerID", containerUUID());
+    setProperty("displayUUID", containerUUID());
 
     fMatchTimer = IOTimerEventSource::timerEventSource(this, &ElishMacHidInput::matchTick);
     if (!fMatchTimer || fInputLoop->addEventSource(fMatchTimer) != kIOReturnSuccess) {
@@ -565,6 +654,7 @@ void ElishMacHidInput::stop(IOService *provider) {
     native_buttons_set_sink(nullptr, nullptr);
     gHidMatched = 0;
     gHidPublished = 0;
+    OSSafeReleaseNULL(fTouchInterface);
     if (fMatchTimer) {
         fMatchTimer->cancelTimeout();
         if (fInputLoop) fInputLoop->removeEventSource(fMatchTimer);
@@ -590,6 +680,7 @@ void ElishMacHidInput::stop(IOService *provider) {
 
 void ElishMacHidInput::free() {
     OSSafeReleaseNULL(fEventDriver);
+    OSSafeReleaseNULL(fTouchInterface);
     OSSafeReleaseNULL(fInputLoop);
     IOHIDDevice::free();
 }

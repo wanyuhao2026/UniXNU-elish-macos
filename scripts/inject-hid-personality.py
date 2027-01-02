@@ -56,6 +56,7 @@ def inject_hid_personality(km_bytes: bytes) -> tuple[bytes, int, int]:
             {"DeviceUsagePage": 1, "DeviceUsage": 1},
             {"DeviceUsagePage": 1, "DeviceUsage": 6},
             {"DeviceUsagePage": 12, "DeviceUsage": 1},
+            {"DeviceUsagePage": 13, "DeviceUsage": 4},
         ],
     }
     new_xml = plistlib.dumps(pl, fmt=plistlib.FMT_XML)
